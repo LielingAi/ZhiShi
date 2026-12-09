@@ -37,6 +37,17 @@ zhishi auto-run start --name <任务名> \
   [--workspace <路径>]                        # 缺省 = 服务端工作区
 ```
 
+独立/差分验证（可选）：
+
+```bash
+zhishi auto-run start ... \
+  --verify-cmd "cd /work && python poc.py" --verify-exit 0 \
+  --verify-baseline-env fixed-vm --verify-baseline-exit 1
+```
+
+- `--verify-cmd` 由 harness 在目标环境执行固定命令（模型不可改），默认期望 exit 0。
+- 给 `--verify-baseline-env` 即差分验证：vuln 命中期望、baseline 命中 `--verify-baseline-exit`（默认 1）才算 `verified`。
+
 成功输出：
 
 ```

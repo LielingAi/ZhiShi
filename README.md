@@ -162,10 +162,10 @@ GUI 主窗口已整体删除（`src/gui/**`，历史版本仍在 git 里）。�
 | 上下文 | 工作记忆窗口置换（预算 0.25×窗口、指针块 + recall 取回——1.18M 上下文稳态与看门狗误杀实机根治）+ Claim 治理（Event→Claim 提取/去重/冲突收敛/双时间/遗忘）+ 自动检索注入 |
 | 记忆闭环 | research_events → 按研究域蒸馏（经验不跨域，置信度 0.xx 分级）→ 逐 turn 反喂系统提示 |
 | 研究档案 | 研究 = 过程 + 成果：实体三要素（来源锚 + 状态 + 链接）全程举证、可推论/反推论/可纠正；每轮注回模型上下文；报告从同一档案派生（成果章节带证据锚、证伪与纠正独立成节） |
-| auto loop | 目标式研究循环：**策略治理**——策略 YAML 唯一治理源、全自主无人值守、同 envKey 互斥闸；TUI 交互模式保留（预算三选一、验收包人终审）。2.0：环境任选 + 终态全局回执 |
+| auto loop | 目标式研究循环：**策略治理**——策略 YAML 唯一治理源、全自主无人值守、同 envKey 互斥闸；TUI 交互模式保留（预算三选一、验收包人终审）。2.0：环境任选 + 终态全局回执；可选**独立/差分验证**（`--verify-cmd` / `--verify-baseline-env`） |
 | 认知内核 | 第一性原理五层认知（深度理解 → 对抗共情 → 溯因推理 → 认识论谦卑 → 远距类比）+ 置信度校准锚点（< 0.60 不报告）+ 硬排除清单 |
-| 专家知识 | `expert.db`——判据化的权威知识层（SOP/判定链/方法论，人审定才进库）：harness 邻域注入（档案焦点 + 最近消息为锚自动检索）、`expert_search` 检索兜底、留痕可挂 `expert_refs`；现成 JSON/YAML 直接 `zhishi expert import` 批量入库 |
-| 研究报告 | `Alt+x` → 导出报告：目录化产物（`index.md` 摘要/漏洞清单 + `report.md` + `findings/` 单结论 + `evidence/` PoC + `report.zip` 下载）：骨架事实钉死 + LLM 填肉、按域模板、结构化评级字段 |
+| 专家知识 | `expert.db`——判据化的权威知识层（SOP/判定链/方法论，人审定才进库）：harness 邻域注入（档案焦点 + 最近消息为锚自动检索）、`expert_search` 检索兜底、留痕可挂 `expert_refs`；现成 JSON/YAML 直接 `zhishi expert import` 批量入库；**版本历史/回滚/启停 + 验证台账**（启用默认要求至少一条通过且无失败） |
+| 研究报告 | `Alt+x` → 导出报告：目录化产物（`index.md` 摘要/漏洞清单 + `report.md` + `findings/` 单结论 + `evidence/` PoC + `report.zip` 下载）：骨架事实钉死 + LLM 填肉、按域模板、结构化评级字段；`meta.json.artifactHash` 可绑定任务验收 |
 | 工具侧技能 | 4 个工具本体随包分发（agent-browser / download-anything / zhishi-cli / range-ops——发现 + .claude 兼容同步） |
 | 子代理 | bundled-agents：fuzz-runner / crash-triager / vuln-hunter / hypothesis-tester / critic；`Alt+t` 看工作现场与完整 transcript |
 | 域包 | `bundled-domains/<域>/domain.json` —— 域 = 研究知识维度，只由任务内容判定（配方默认 + 内容信号动态修正）；`zhishi domain check` 就绪自检 |
@@ -250,10 +250,14 @@ zhishi auto-run start --name "hacknote 复现" \
   --goal "复现 hacknote uaf 拿到 shell" --env-key pwn-vm \
   --criteria "拿到 flag" --criteria "PoC 稳定复现 3 次" \
   --budget-kind turns --budget-limit 30 \
-  --policy-file examples/auto-run/balanced.yaml   # 缺省 = 内置保守档
+  --policy-file examples/auto-run/balanced.yaml \
+  --verify-cmd "cd /work && python poc.py" --verify-exit 0 \
+  --verify-baseline-env fixed-vm --verify-baseline-exit 1
 
 zhishi auto-run list      # 状态 + 报告路径
 ```
+
+`--policy-file` 缺省 = 内置保守档；`--verify-*` 可选（给 baseline 环境即差分验证）。
 
 策略 YAML 文档 `docs/auto-run-policy.md`；CLI 用法 `docs/auto-run-cli.md`；示例三档 `examples/auto-run/`。
 
@@ -271,9 +275,20 @@ zhishi auto-run list      # 状态 + 报告路径
 zhishi expert list             # 专家库清单
 zhishi expert search "栈溢出"   # 检索专家知识
 zhishi expert import <file>    # JSON/YAML 批量入库
+zhishi expert history <id>     # 版本历史（update 前自动快照）
+zhishi expert rollback <id>    # 回滚到最近/指定历史版本（可再撤销）
+zhishi expert validate <id> --task <taskId> --result pass|fail
+zhishi expert validations <id> # 验证台账与汇总
+zhishi expert enable <id>      # 默认要求至少一条通过且无失败；--force 跳过
+zhishi expert disable <id>
 zhishi domain list             # 域包清单
 zhishi domain check binary     # 就绪自检
 ```
+
+### 任务中心：依赖与验收
+
+- `--dependsOn <taskId,taskId>`：调度器只在前置任务 `done` 后放行；缺失/自依赖/成环在创建或更新时直接拒绝。
+- `zhishi task accept <taskId> --note "已核对报告"`：正式验收路径（`verifying → done`），记录验收人，并自动绑定该任务线最近一次报告的 `meta.json.artifactHash`（也可显式 `--artifactHash <64位hex>`）。
 
 ## 从旧版本升级（1.x–2.0 桌面版 → 2.1）
 
@@ -382,6 +397,7 @@ flowchart LR
 | code_query E2E | joern 4.0.656 真链路三问重放全绿（净荷 9.5KB/9.5KB/2.4KB，时延 ~8s）+ 六处版本兼容钉正 |
 | 多环境（2.0）实机 | 六轮真机迭代验收：环境面板 / 注视语义 / 台账合并与清理 / 跨环境 xfer / 术语统一 / 切线修复 |
 | 发行形态（2.1） | 单文件 tgz 干净安装后 `zhishi tui --probe` 通过（无平台包、无 dev 构建）；主包 + 平台包两包安装同验证 |
+| 交付/记忆（2.2.12） | 任务状态 + 差分验证 + 报告 artifactHash；任务依赖/验收；专家历史/回滚/验证台账；loop-session append-only + SQLite/缓存/查询优化 |
 | 域内容件 | 四域齐备（binary / pentest / whitebox / ai-security）并经实战验证 |
 
 ## 文档
@@ -389,7 +405,7 @@ flowchart LR
 | 文档 | 内容 |
 |---|---|
 | `docs/user-guide.md` | 使用指南（安装、选环境、配模型、TUI 操作、常见问题） |
-| `docs/roadmap.md` | 版本任务池（当前线：**2.1——TUI 唯一交互面 / 任务下沉**；历史大版本见文件内台账） |
+| `docs/roadmap.md` | 版本任务池（当前线：**2.2——记忆 / 验证 / 任务交付**；历史大版本见文件内台账） |
 | `docs/auto-run-policy.md` | auto loop 策略 YAML 文档（schema / 逐节语义 / 校验规则） |
 | `docs/auto-run-cli.md` | auto loop 命令行用法（命令 / 旗标 / 脚本模式 / 退出码） |
 | `examples/auto-run/` | 策略示例三档（conservative / balanced / full-auto） |
