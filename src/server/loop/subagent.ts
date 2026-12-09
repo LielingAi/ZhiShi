@@ -28,6 +28,7 @@ import type { EnvironmentEntry } from '../../shared/config-types';
 import { buildDefaultBoundaryRules, makeBoundaryHook, type BoundaryRule } from './boundary';
 import { makeWindowTransform } from './window-transform';
 import { runLoop, type LoopEvent } from 'zhishi-loop-core/loop';
+import { makeOutputGuardHook } from 'zhishi-loop-core/output-guard';
 import type { LoopModelResolution } from './pi-provider';
 import { appendLoopMessages, markLoopSessionCompacted, newLoopSessionId } from 'zhishi-loop-core/session';
 import { createEnvExecTool, ENV_EXEC_TOOL_NAME } from './tools';
@@ -127,6 +128,9 @@ export async function spawnSubLoop(options: SpawnSubLoopOptions): Promise<SubLoo
     getApiKey: options.resolution.getApiKey,
     tools,
     beforeToolCall,
+    // 子 loop 与主 loop 共享出向净化：env_exec 输出里的凭据/敏感串必须同样被
+    // output-guard 处理，不能因为走了 delegate_task 就绕过。
+    afterToolCall: makeOutputGuardHook(),
     // B8(1.2.6):子 loop 接父 loop abort(signal 透传)。
     signal: options.signal,
     // B8(1.2.6):子 loop 挂主 loop 同款窗口置换(1.7.2 window-transform);
@@ -219,6 +223,8 @@ export interface CreateDelegateTaskToolOptions {
   onLoopEvent?: (taskId: string, event: LoopEvent) => void;
   /** 测试注入:替换 spawnSubLoop 实现。 */
   spawn?: (options: SpawnSubLoopOptions) => Promise<SubLoopResult>;
+  /** I3：父线共享证据（任务状态/已排除路径），注入子 loop 系统提示。 */
+  sharedContext?: string;
 }
 
 /**
@@ -262,6 +268,8 @@ export function createDelegateTaskTool(
         }
         subPrompt = agent.body;
       }
+      const shared = options.sharedContext?.trim();
+      if (shared) subPrompt = subPrompt ? `${subPrompt}\n\n${shared}` : shared;
       options.notify?.started(taskId, description);
       let result: SubLoopResult;
       try {

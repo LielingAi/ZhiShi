@@ -351,17 +351,13 @@ export function readResearchDistilled(baseDir: string = getZhiShiDataDir()): Res
  * （零产出语义——解析合并层已保证空节=保留原文，到这里还有空节就是没东西可写）。
  */
 export function writeResearchDistilled(d: ResearchDistilledMemory, baseDir: string = getZhiShiDataDir()): void {
-  try {
-    for (const key of KEY_ORDER) {
-      const body = d[key].trim();
-      if (!body) continue;
-      const target = SECTION_TARGETS[key];
-      const capped = body.length > RESEARCH_DISTILL_MAX_CHARS_PER_SECTION
-        ? body.slice(0, RESEARCH_DISTILL_MAX_CHARS_PER_SECTION)
-        : body;
-      putKeyedDistilledEntry({ kind: target.kind, content: capped, salience: 0.8 }, target.key, baseDir);
-    }
-  } catch (err) {
-    console.warn('[research-distill] memory store write failed:', err instanceof Error ? err.message : err);
+  for (const key of KEY_ORDER) {
+    const body = d[key].trim();
+    if (!body) continue;
+    const target = SECTION_TARGETS[key];
+    const capped = body.length > RESEARCH_DISTILL_MAX_CHARS_PER_SECTION
+      ? body.slice(0, RESEARCH_DISTILL_MAX_CHARS_PER_SECTION)
+      : body;
+    putKeyedDistilledEntry({ kind: target.kind, content: capped, salience: 0.8 }, target.key, baseDir);
   }
 }

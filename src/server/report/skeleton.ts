@@ -13,6 +13,7 @@
 import type { LoopTranscript, LoopTranscriptEntry } from '../loop/transcript';
 import type { ResearchEvent } from '../memory/store';
 import { renderArchiveForReport, type ArchiveSnapshot } from '../loop/archive';
+import type { TaskState } from '../loop/task-state';
 import { selectDomainTemplate, type DomainTemplate, type ReportDomain } from './templates';
 
 // ---------------------------------------------------------------------------
@@ -85,6 +86,8 @@ export interface ReportSkeleton {
   evidenceResults?: EvidenceRecovery[];
   /** 1.4.4 研究档案的交付投影（成果报告从档案派生——纯事实，不进叙述）。 */
   archiveMarkdown?: string;
+  /** I1：任务状态（目标/验证/下一步）；报告交付的一部分。 */
+  taskState?: TaskState;
   truncated: boolean;
 }
 
@@ -194,10 +197,38 @@ function timelineFacts(events: ResearchEvent[]): string[] {
   });
 }
 
-/** 有 bug_class 的事件 = 确认发现；补上白盒的 文件:行号 摘录。 */
+/** 失败/卡住不是“发现”，但它们是“已排除路径/负证据”——安全交付必须保留。 */
+function negativeEvidenceFacts(events: ResearchEvent[], taskState?: TaskState): string[] {
+  const fromEvents = events
+    .filter((e) => e.outcome === 'fail' || e.outcome === 'stuck')
+    .sort((a, b) => a.ts - b.ts || a.id - b.id)
+    .map((e) => `#${e.id} ${e.outcome}（${formatDateTime(e.ts)}）：${e.summary}${e.bugClass ? ` [${e.bugClass}]` : ''}`);
+  const fromTask = (taskState?.negativeEvidence ?? [])
+    .slice(-10)
+    .map((e) => `任务状态：${e.attempt.replace(/\s+/g, ' ').trim()} → ${e.reason.replace(/\s+/g, ' ').trim()}`);
+  return [...fromEvents, ...fromTask];
+}
+
+const VERIFICATION_LABEL: Record<string, string> = {
+  verified: '已验证',
+  unverified: '未验证',
+  failed: '验证失败',
+};
+
+/** 交付用任务状态：目标 + 验证结论 + 下一步约束（代码钉死，不交给叙述）。 */
+function taskStateFacts(state: TaskState): string[] {
+  const one = (s: string) => s.replace(/\s+/g, ' ').trim();
+  const facts: string[] = [];
+  if (state.goal) facts.push(`目标：${one(state.goal)}`);
+  facts.push(`验证：${state.verificationState ? (VERIFICATION_LABEL[state.verificationState] ?? state.verificationState) : '未记录'}`);
+  for (const c of state.nextConstraints) facts.push(`下一步：${one(c)}`);
+  return facts;
+}
+
+/** 只有成功事件才可能是“确认发现”；失败尝试即使带 bug_class 也不是。 */
 function findingsFacts(events: ResearchEvent[], fileLineRefs: string[]): string[] {
   const facts = events
-    .filter((e) => e.bugClass !== undefined)
+    .filter((e) => e.outcome === 'success' && e.bugClass !== undefined)
     .sort((a, b) => a.ts - b.ts || a.id - b.id)
     .map((e) => `${e.bugClass}（#${e.id} ${e.outcome}，${formatDateTime(e.ts)}）：${e.summary}`);
   if (fileLineRefs.length > 0) {
@@ -215,7 +246,13 @@ function exploitChainFacts(events: ResearchEvent[]): string[] {
 }
 
 function fixFacts(events: ResearchEvent[]): string[] {
-  const classes = [...new Set(events.filter((e) => e.bugClass).map((e) => e.bugClass as string))];
+  const classes = [
+    ...new Set(
+      events
+        .filter((e) => e.outcome === 'success' && e.bugClass)
+        .map((e) => e.bugClass as string),
+    ),
+  ];
   if (classes.length === 0) return ['（未记录 bug_class——修复建议以发现节的事实为准）'];
   return [`涉及漏洞类别：${classes.join(' / ')}`];
 }
@@ -316,6 +353,8 @@ export interface BuildSkeletonInput {
    * 结论带证据锚、证伪与纠正独立成节。缺省/空档案 → 报告零变化。
    */
   archive?: ArchiveSnapshot;
+  /** I1：任务状态（目标/验证/下一步/负证据）；缺省不注入本节。 */
+  taskState?: TaskState;
 }
 
 /**
@@ -323,7 +362,11 @@ export interface BuildSkeletonInput {
  * 由调用方（export.ts）拦下报「没有可导出的研究记录」，这里不做防御性报错。
  */
 export function buildReportSkeleton(input: BuildSkeletonInput): ReportSkeleton {
-  const events = [...input.events].sort((a, b) => a.ts - b.ts || a.id - b.id);
+  // I1：报告是“当前环境”的交付投影。显式带 envId 的事件只保留当前 env；
+  // 存量事件（env_id NULL）按兼容保留。
+  const events = input.events
+    .filter((e) => !e.envId || e.envId === input.envId)
+    .sort((a, b) => a.ts - b.ts || a.id - b.id);
   const template = selectDomainTemplate(events);
   const excerpts = extractTranscriptExcerpts(input.transcript.entries);
   const fileLineRefs = extractFileLineRefs(input.transcript.entries);
@@ -374,6 +417,7 @@ export function buildReportSkeleton(input: BuildSkeletonInput): ReportSkeleton {
     fileLineRefs,
     sections: [],
     ...(archiveMarkdown ? { archiveMarkdown } : {}),
+    ...(input.taskState ? { taskState: input.taskState } : {}),
     truncated: false,
   };
   skeleton.sections = buildSections(skeleton);
@@ -389,6 +433,7 @@ function buildSections(skeleton: ReportSkeleton): ReportSection[] {
     fileLineRefs: skeleton.fileLineRefs,
     evidenceRefs: skeleton.evidenceRefs,
     expertRefs: skeleton.expertRefs,
+    taskState: skeleton.taskState,
     ...(skeleton.evidenceResults ? { evidenceResults: skeleton.evidenceResults } : {}),
   };
   const sections: ReportSection[] = [
@@ -403,6 +448,18 @@ function buildSections(skeleton: ReportSkeleton): ReportSection[] {
   ];
   // pentest 模板无独立证据节(design 节清单)——证据引用/回收状态是硬事实，
   // 必须有家:挂到「发现」节末尾。
+  // I1：负证据/已排除路径（代码钉死，不交给叙述）。
+  const negative = negativeEvidenceFacts(ctx.events, ctx.taskState);
+  if (negative.length > 0) {
+    sections.push({ key: 'negative_evidence', title: '已排除路径 / 负证据', facts: negative, factOnly: true });
+  }
+  // I1：任务状态（目标/验证/下一步）——未完成与剩余工作也是交付内容。
+  if (ctx.taskState) {
+    const taskFacts = taskStateFacts(ctx.taskState);
+    if (taskFacts.length > 0) {
+      sections.push({ key: 'remaining_work', title: '任务状态 / 剩余工作', facts: taskFacts, factOnly: true });
+    }
+  }
   if (!sections.some((s) => s.key === 'evidence')) {
     const host = sections.find((s) => s.key === 'findings') ?? sections[sections.length - 1];
     if (host) host.facts.push(...evidenceFacts(ctx.evidenceRefs, ctx.evidenceResults));

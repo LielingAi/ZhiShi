@@ -19,8 +19,14 @@ import {
   insertEntry,
   listDrafts,
   listEntries,
+  listEntryHistory,
   openExpertStore,
+  recordExpertValidation,
+  expertValidationSummary,
+  isExpertValidationPassing,
+  listExpertValidations,
   resetExpertStoreForTest,
+  rollbackEntry,
   setExpertMeta,
   updateEntry,
 } from './store';
@@ -171,5 +177,64 @@ describe('getExpertEntryTitles（1.2.4 蒸馏追溯闭环）', () => {
       rmSync(empty, { recursive: true, force: true });
     }
     expect(getExpertEntryTitles(dir, [])).toEqual({});
+  });
+
+  it('I3：update 记录历史，rollback 恢复旧内容', () => {
+    const e = seedEntry();
+    const db = openExpertStore(dir);
+    const updated = updateEntry(db, e.id, { content: '新正文' }, 123);
+    expect(updated?.content).toBe('新正文');
+    expect(listEntryHistory(db, e.id)).toHaveLength(1);
+
+    const restored = rollbackEntry(db, e.id);
+    expect(restored?.content).toBe(e.content);
+    expect(listEntryHistory(db, e.id)).toHaveLength(2);
+  });
+
+  it('I3：rollback 到指定历史版本', () => {
+    const e = seedEntry();
+    const db = openExpertStore(dir);
+    updateEntry(db, e.id, { content: 'v2' }, 1);
+    const h1 = listEntryHistory(db, e.id)[0].historyId;
+    updateEntry(db, e.id, { content: 'v3' }, 2);
+
+    const restored = rollbackEntry(db, e.id, h1, 3);
+    expect(restored?.content).toBe(e.content);
+  });
+
+  it('I3：停用 + 回滚恢复 enabled', () => {
+    const e = seedEntry();
+    const db = openExpertStore(dir);
+    updateEntry(db, e.id, { enabled: false }, 1);
+    expect(getEntryById(db, e.id)?.enabled).toBe(false);
+
+    const restored = rollbackEntry(db, e.id, undefined, 2);
+    expect(restored?.enabled).toBe(true);
+  });
+
+  it('I3：历史只保留最近 50 条', () => {
+    const e = seedEntry();
+    const db = openExpertStore(dir);
+    for (let i = 0; i < 55; i += 1) {
+      updateEntry(db, e.id, { content: `v${i}` }, i + 1);
+    }
+    expect(listEntryHistory(db, e.id, 200)).toHaveLength(50);
+  });
+
+  it('I3：验证台账按任务取最新结果，全通过才可启用', () => {
+    const e = seedEntry();
+    const db = openExpertStore(dir);
+    recordExpertValidation(db, { entryId: e.id, taskId: 't1', result: 'pass' }, 1);
+    recordExpertValidation(db, { entryId: e.id, taskId: 't2', result: 'fail' }, 2);
+
+    const s1 = expertValidationSummary(db, e.id);
+    expect(s1).toMatchObject({ total: 2, passed: 1, failed: 1 });
+    expect(isExpertValidationPassing(s1)).toBe(false);
+
+    recordExpertValidation(db, { entryId: e.id, taskId: 't2', result: 'pass' }, 3);
+    const s2 = expertValidationSummary(db, e.id);
+    expect(s2).toMatchObject({ total: 2, passed: 2, failed: 0 });
+    expect(isExpertValidationPassing(s2)).toBe(true);
+    expect(listExpertValidations(db, e.id)).toHaveLength(3);
   });
 });

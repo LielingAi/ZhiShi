@@ -151,6 +151,8 @@ export interface Task {
   mcpEnabledServers?: string[];
   sourceThoughtId?: string;
   sessionIds: string[];
+  /** I3：前置任务 id；全部 done 才允许执行（共享任务板依赖门）。 */
+  dependsOn?: string[];
   status: TaskStatus;
   tags: string[];
   createdAt: number;
@@ -161,6 +163,13 @@ export interface Task {
   dispatchOrigin: TaskDispatchOrigin;
   deleted: boolean;
   deletedAt?: number;
+  /** I3：正式验收记录（task accept：verifying → done，绑定验收人/产物哈希）。 */
+  acceptance?: {
+    by: string;
+    at: number;
+    note?: string;
+    artifactHash?: string;
+  };
   dispatchTarget?: DispatchTarget;
   remoteTaskId?: string;
   remoteOriginNodeId?: string;
@@ -539,6 +548,25 @@ function parseTaskRow(raw: unknown): Task {
     ? raw.sessionIds.filter((v): v is string => typeof v === 'string')
     : [];
   task.tags = Array.isArray(raw.tags) ? raw.tags.filter((v): v is string => typeof v === 'string') : [];
+  if (Array.isArray(raw.dependsOn)) {
+    const deps = raw.dependsOn
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map((v) => v.trim());
+    if (deps.length > 0) task.dependsOn = deps;
+  }
+  if (raw.acceptance && typeof raw.acceptance === 'object') {
+    const a = raw.acceptance as Record<string, unknown>;
+    if (typeof a.by === 'string' && a.by.trim() && typeof a.at === 'number') {
+      task.acceptance = {
+        by: a.by.trim(),
+        at: a.at,
+        ...(typeof a.note === 'string' && a.note ? { note: a.note } : {}),
+        ...(typeof a.artifactHash === 'string' && a.artifactHash
+          ? { artifactHash: a.artifactHash }
+          : {}),
+      };
+    }
+  }
   task.statusHistory = Array.isArray(raw.statusHistory) ? raw.statusHistory.map(parseTransition) : [];
   task.deleted = raw.deleted === true;
   if (raw.runMode !== undefined && raw.runMode !== null) {

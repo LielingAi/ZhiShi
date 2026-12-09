@@ -103,6 +103,23 @@ export interface DeclarePrecheckResolvers {
 
 export type DeclarePrecheckResult = { ok: true } | { ok: false; error: string };
 
+/**
+ * 声称条件与锁定条件的匹配。
+ *
+ * 只允许两种形态：
+ *   - 原样；
+ *   - 声称文本**完整包含**锁定原文（模型常见的“已达成「…」”式复述）。
+ *
+ * 禁止反向的“锁定原文包含声称文本”：声称 `"输出"` 命中锁定条件
+ * `"输出 flag{…}"` 会把未完成判成完成。
+ */
+function criterionSignificantlyMatches(claimed: string, locked: string): boolean {
+  const a = claimed.trim();
+  const b = locked.trim();
+  if (!a || !b) return false;
+  return a === b || a.includes(b);
+}
+
 const PRECHECK_NO_CRITERIA_ERROR = '宣称未对应任何验收条件';
 const PRECHECK_NO_EVIDENCE_ERROR =
   '证据引用全部不存在——请挂真实的研究事件编号(E#N 数字)或研究档案实体编号(H#/V#/C#/Q# 字符串)';
@@ -115,8 +132,10 @@ const PRECHECK_NO_EVIDENCE_ERROR =
  *       loadArchive)。
  * 两者都过 → 达成;否则返回具体失败原因(runner 回注 loop 线继续推进)。
  */
+export type CompletionVerificationState = 'verified' | 'unverified' | 'failed';
+
 export function precheckCompletionDeclaration(
-  declaration: { criteria: string[]; evidenceRefs: EvidenceRef[] },
+  declaration: { criteria: string[]; evidenceRefs: EvidenceRef[]; verificationState?: CompletionVerificationState },
   lockedCriteria: string[],
   resolvers: DeclarePrecheckResolvers,
   sessionId: string,
@@ -124,9 +143,7 @@ export function precheckCompletionDeclaration(
   const claimed = (declaration.criteria ?? []).map((c) => c.trim()).filter((c) => c.length > 0);
   if (claimed.length === 0) return { ok: false, error: PRECHECK_NO_CRITERIA_ERROR };
   for (const text of claimed) {
-    const matched = lockedCriteria.some(
-      (lc) => lc === text || lc.includes(text) || text.includes(lc),
-    );
+    const matched = lockedCriteria.some((lc) => criterionSignificantlyMatches(text, lc));
     if (!matched) {
       return { ok: false, error: `${PRECHECK_NO_CRITERIA_ERROR}(未匹配原文:「${text.slice(0, 80)}」)` };
     }
@@ -138,6 +155,11 @@ export function precheckCompletionDeclaration(
       : archiveEntities.some((e) => e.id === String(ref)),
   );
   if (!anyEvidenceExists) return { ok: false, error: PRECHECK_NO_EVIDENCE_ERROR };
+  // I1：证据“存在”不等于“验证通过”。显式 unverified/failed 一律拒绝；
+  // undefined 保持旧语义，给存量调用方迁移窗口（后续 auto-run 显式传状态）。
+  if (declaration.verificationState === 'unverified' || declaration.verificationState === 'failed') {
+    return { ok: false, error: `证据未通过独立验证（verificationState=${declaration.verificationState}）` };
+  }
   return { ok: true };
 }
 

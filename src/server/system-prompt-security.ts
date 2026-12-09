@@ -31,6 +31,9 @@
  * （依赖可注入）。
  */
 
+import { statSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { detectEnvironmentEnginesCached } from './environment/engine-detect-cache';
 import type { EnvironmentEnginesReport } from './environment/engines';
 import {
@@ -767,6 +770,47 @@ export function resolveSessionDomain(
 
 // ===== 薄 IO — 会话启动时的数据采集（依赖可注入，测试不碰真实环境） =====
 
+const CAPABILITIES_CACHE_TTL_MS = 30_000;
+const CAPABILITIES_CACHE_MAX = 16;
+
+interface CapabilitiesCacheEntry {
+  key: string;
+  at: number;
+  data: SecurityCapabilitiesData;
+}
+
+const capabilitiesCache = new Map<string, CapabilitiesCacheEntry>();
+let capabilitiesCacheHits = 0;
+
+/** 测试/诊断：清空缓存并重置命中计数。 */
+export function resetSecurityCapabilitiesCacheForTests(): void {
+  capabilitiesCache.clear();
+  capabilitiesCacheHits = 0;
+}
+
+/** 测试/诊断：缓存命中与规模。 */
+export function securityCapabilitiesCacheStatsForTests(): { hits: number; size: number } {
+  return { hits: capabilitiesCacheHits, size: capabilitiesCache.size };
+}
+
+function statFingerprint(path: string): string {
+  try {
+    const st = statSync(path);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return 'missing';
+  }
+}
+
+function capabilitiesCacheKey(workspace: string): string {
+  return [
+    workspace,
+    statFingerprint(defaultRecipesRoot()),
+    statFingerprint(join(getZhiShiDataDir(), 'config.json')),
+    statFingerprint(defaultSelectionStorePath()),
+  ].join('|');
+}
+
 export interface CollectSecurityCapabilitiesDeps {
   /** 引擎探测（默认走 30s 缓存版）。 */
   detectEngines?: () => Promise<EnvironmentEnginesReport>;
@@ -786,15 +830,34 @@ export async function collectSecurityCapabilities(
   workspace: string,
   deps: CollectSecurityCapabilitiesDeps = {},
 ): Promise<SecurityCapabilitiesData> {
+  // I2：默认路径加 30s + 文件指纹缓存（测试/自定义 deps 不走缓存）。
+  const useCache = Object.keys(deps).length === 0;
+  const cacheKey = useCache ? capabilitiesCacheKey(workspace) : '';
+  if (useCache) {
+    const hit = capabilitiesCache.get(workspace);
+    if (hit && hit.key === cacheKey && Date.now() - hit.at < CAPABILITIES_CACHE_TTL_MS) {
+      capabilitiesCacheHits += 1;
+      return hit.data;
+    }
+  }
+
   const engines = await (deps.detectEngines ?? detectEnvironmentEnginesCached)();
   const recipes = scanRecipes(deps.recipesRoot ?? defaultRecipesRoot());
-  // 1.7.8：含内置本机条目——选定 local 时能力段拿得到 localToolchain。
+  // 1.7.8锛氬惈鍐呯疆鏈満鏉＄洰鈥斺€旈€夊畾 local 鏃惰兘鍔涙鎷垮緱鍒?localToolchain銆?
   const environments = listEnvironmentsWithBuiltin(deps.config ?? loadConfig());
   const selection = getWorkspaceSelection(
     loadSelectionStore(deps.selectionPath ?? defaultSelectionStorePath()),
     workspace,
   );
-  return { engines, recipes, environments, selection };
+  const data: SecurityCapabilitiesData = { engines, recipes, environments, selection };
+  if (useCache) {
+    capabilitiesCache.set(workspace, { key: cacheKey, at: Date.now(), data });
+    if (capabilitiesCache.size > CAPABILITIES_CACHE_MAX) {
+      const first = capabilitiesCache.keys().next().value;
+      if (first) capabilitiesCache.delete(first);
+    }
+  }
+  return data;
 }
 
 export interface CollectResearchMemoryDeps {

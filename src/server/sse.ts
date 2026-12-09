@@ -11,6 +11,11 @@ type SseClient = {
    * 全量订阅（收一切，含按线路由的事件——向后兼容）。
    */
   line?: string;
+  /**
+   * I3：本客户端 actor 对某条线是否有读权限。用于 headless/已回收线的
+   * fallback fan-out——没有该回调时保持旧语义（全员可达）。
+   */
+  canReadLine?: (line: string) => boolean;
 };
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -51,9 +56,12 @@ function routingKeyOf(data: unknown, opts?: { line?: string }): string | undefin
 
 /** 本事件是否送达某客户端（按线分流判定）。 */
 function shouldDeliver(client: SseClient, routingKey: string | undefined): boolean {
-  if (client.line === undefined) return true; // 旧式全量订阅
-  if (routingKey === undefined) return true; // 全局事件
-  if (!lineLiveProbe(routingKey)) return true; // 无 live 引擎的线 = 全局（headless/已回收）
+  if (routingKey !== undefined && client.canReadLine && !client.canReadLine(routingKey)) {
+    return false;
+  }
+  if (client.line === undefined) return true; // 鏃у紡鍏ㄩ噺璁㈤槄
+  if (routingKey === undefined) return true; // 鍏ㄥ眬浜嬩欢
+  if (!lineLiveProbe(routingKey)) return true; // 鏃?live 寮曟搸鐨勭嚎 = 鍏ㄥ眬锛坔eadless/宸插洖鏀讹級
   return client.line === routingKey;
 }
 
@@ -721,6 +729,8 @@ export function createSseClient(onClose: (client: SseClient) => void, opts: {
    * （收一切，向后兼容）。
    */
   line?: string;
+  /** I3：线读权限回调（headless fan-out 前先判权；缺省保持旧语义）。 */
+  canReadLine?: (line: string) => boolean;
 } = {}): {
   client: SseClient;
   response: Response;
@@ -927,6 +937,7 @@ export function createSseClient(onClose: (client: SseClient) => void, opts: {
   client = {
     id: randomUUID(),
     ...(opts.line ? { line: opts.line } : {}),
+    ...(opts.canReadLine ? { canReadLine: opts.canReadLine } : {}),
     send: (event, data) => {
       try {
         const payload = formatSse(event, data);

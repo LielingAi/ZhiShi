@@ -146,6 +146,9 @@ import { createDelegateTaskTool, DELEGATE_TASK_TOOL_NAME } from './subagent';
 import { createEnvBgTool, createEnvExecTool, createResearchLogTool, createArchiveTool, ENV_EXEC_TOOL_NAME, RESEARCH_LOG_TOOL_NAME, RESEARCH_ARCHIVE_TOOL_NAME } from './tools';
 import { createCodeQueryTool, CODE_QUERY_TOOL_NAME } from './code-query';
 import { loadArchive, type ArchiveSnapshot } from './archive';
+import { loadTaskState, renderDeadEndNudge } from './task-state';
+import { emitTurnMetrics, type PromptSectionMetric } from './turn-metrics';
+import { nowMs, elapsedMs } from '../utils/perf-trace';
 import { collectExpertInjection, lastUserTextOf } from './expert-inject';
 import { createIntelSearchTool, INTEL_SEARCH_TOOL_NAME } from './intel';
 import { createExpertDraftTool, createExpertSearchTool, EXPERT_DRAFT_TOOL_NAME, EXPERT_SEARCH_TOOL_NAME } from './expert';
@@ -670,6 +673,8 @@ class ChatEngine {
    *  role+content 去重(doneMessages[0] 相同则丢弃,文件里 user 恰好一次;
    *  完成轮与旧版逐字节同序同内容)。同线的 turn 被 busy 闸串行,单槽足够。 */
   private turnStartPersisted: { sessionId: string; content: unknown; promise: Promise<boolean> } | null = null;
+  /** I0：最近一次 assemblePiSystemPrompt 的分段字符数（仅观测，不参与决策）。 */
+  private lastPromptSections: PromptSectionMetric[] = [];
   /** 1.1.6 #4 — 引擎当前所在的环境分线键(随 restore/switchEnvSession 更新;
    *  不逐次重读磁盘——select 落盘→切线的窗口内磁盘已超前于引擎)。 */
   private currentEnvKey: string = envKeyForSelection(HOST_SELECTION);
@@ -1018,6 +1023,7 @@ class ChatEngine {
     archiveSessionId?: string,
   ): Promise<string> {
     const base = buildBaseSystemPrompt(env);
+    this.lastPromptSections = [];
     try {
       const caps = precomputed
         ? precomputed.caps
@@ -1034,6 +1040,7 @@ class ChatEngine {
       // 1.4.4 研究档案：security/auto-run 场景注入实时状态段；档案缺失/空 →
       // 零注入。读侧容错（IO 失败按空档案，不阻塞会话）。
       const archiveSession = archiveSessionId ?? this.sessionId;
+      const taskState = loadTaskState(archiveSession) ?? undefined;
       let researchArchive: ArchiveSnapshot | undefined;
       if (scenario.type === 'security' || scenario.type === 'auto-run') {
         try {
@@ -1066,6 +1073,8 @@ class ChatEngine {
       );
       const append = buildSystemPromptAppend(scenario, {
         runtime: 'builtin',
+        onSection: (name, chars) => this.lastPromptSections.push({ name, chars }),
+        taskState,
         distilledMemory,
         securityCapabilities: caps,
         securityResearchMemory,
@@ -1476,7 +1485,10 @@ class ChatEngine {
   } {
     const tools: AgentTool[] = [
       ...(env ? [createEnvExecTool(env), createCodeQueryTool(env)] : []),
-      createResearchLogTool(workspaceAnchor ?? this.agentDir, { loopSessionId: sessionId }),
+      createResearchLogTool(workspaceAnchor ?? this.agentDir, {
+        loopSessionId: sessionId,
+        ...(env ? { envId: env.id } : {}),
+      }),
       // 1.4.4 研究档案：显式研究状态的写通道（宿主原生，无条件注册——
       // 档案归属本 turn 快照线；来源锚按 turn 上下文取值：交互 turn 取当前轮
       // user 消息 id，headless invoke 线恒 undefined）。广播恒开：auto-run
@@ -1527,10 +1539,14 @@ class ChatEngine {
             },
           }
         : { ownerSessionId: sessionId }));
+      // I3：把父线任务状态里的“已排除/下一步”注入子代理提示（只读共享证据）。
+      const parentTaskState = loadTaskState(sessionId);
+      const sharedSubContext = parentTaskState ? renderDeadEndNudge(parentTaskState, 800) : '';
       tools.push(createDelegateTaskTool({
         env,
         resolution,
         parentAllowedTools: toolNames,
+        ...(sharedSubContext ? { sharedContext: sharedSubContext } : {}),
         // 1.1.10(A′)— 子 loop 持久化:与主会话同一 loop-sessions 默认目录,
         // loadLoopSession 可按 sessionId 读回(transcript 只读查看)。
         storeDir: defaultLoopSessionDir(),
@@ -1639,7 +1655,9 @@ class ChatEngine {
     // grounding(W1 @ 注入)只进 loop prompt,不进用户气泡(气泡显示原文)。
     const text = input.text.trim();
     const promptText = grounding ? `${grounding}\n\n${text}` : text;
+    const historyLoadStart = nowMs();
     const stored = loadLoopSession(turnSessionId);
+    const historyLoadMs = elapsedMs(historyLoadStart);
     // 轨迹完整性配套:起跑即落盘的当轮 user 可能已在文件尾部——历史里要
     // 摘掉(否则它在 LLM context 里出现两次:history 尾部 + 本轮 prompt)。
     // 按 role+content 与起跑记录比对;异步落盘尚未完成时文件里还没有,原样。
@@ -1662,6 +1680,7 @@ class ChatEngine {
     const domain = caps ? resolveSessionDomain(history, caps) : undefined;
     const { tools, beforeToolCall, afterToolCall, blockedToolNames } =
       this.buildTurnStack(env, resolution, toolNames, true, turnSessionId, domain);
+    const assembleStart = nowMs();
     // 1.2.6（C-11）：压缩阈值估算纳入系统提示——提示先于 transform 组装,
     // 系统提示按 chars/2 折算进阈值（estimateMessagesTokens 口径,中英混合
     // 保守折算;与消息体的 chars/4 启发式不同）。
@@ -1676,6 +1695,8 @@ class ChatEngine {
     );
     // provider 级串行工具调用(见 SERIAL_TOOL_CALL_RULE):并发 tool_call 会撞
     // 上不支持并行配对的网关,提示层先掐掉。
+    const assembleMs = elapsedMs(assembleStart);
+    const promptSections = this.lastPromptSections;
     if (resolution.serialToolCalls) systemPrompt += `\n\n${SERIAL_TOOL_CALL_RULE}`;
     const contextWindow = resolution.model.contextWindow || 200_000;
     // 1.7.2 M2a:交互档案检查点——轮数确定性注入 + 工作记忆即将置换时强制
@@ -1911,6 +1932,28 @@ class ChatEngine {
     const emptyTurn = fullText.trim() === '' && toolCallCount === 0 && !failed && !abort.signal.aborted;
     this.emptyTurnStreak = emptyTurn ? this.emptyTurnStreak + 1 : 0;
     this.pendingEmptyContinuation = emptyTurn && this.emptyTurnStreak <= EMPTY_TURN_CONTINUE_LIMIT;
+    emitTurnMetrics({
+      turnId: turnSessionId,
+      scenario: scenario.type,
+      envId: env?.id ?? 'none',
+      providerId: resolution.providerId ?? 'unknown',
+      modelId: resolution.modelId,
+      status: failed ? 'error' : abort.signal.aborted ? 'skipped' : 'ok',
+      durationMs: Date.now() - startedAt,
+      historyMessages: history.length,
+      newMessages: doneMessages.length,
+      toolCalls: toolCallCount,
+      promptChars: systemPrompt.length,
+      assembleMs,
+      historyLoadMs,
+      compacted: compactedThisTurn,
+      emptyTurn,
+      continued: this.pendingEmptyContinuation,
+      hitOutputLimit,
+      domain,
+      usage: lastUsage ?? undefined,
+      sections: promptSections,
+    });
     if (emptyTurn && !this.pendingEmptyContinuation) {
       const limitNote = hitOutputLimit ? '（stopReason=length：output 预算截断，thinking 烧穿的直接证据）' : '';
       broadcast('chat:message-error',
@@ -2027,6 +2070,8 @@ class ChatEngine {
       scenario?: InteractionScenario;
       /** 调用方等待上限;到期返回 error 但 loop 继续在后台跑完。 */
       timeoutMs?: number;
+      /** I2：外部停止信号（auto-run stop）→ abort 当前 invoke。 */
+      signal?: AbortSignal;
       /**
        * 1.7.1:显式环境锚(auto-run 传 record.envKey)——headless 线不依赖
        * 工作区交互选择(CLI 启动的 run 从不写选择存储,缺这个 env_exec/
@@ -2051,7 +2096,14 @@ class ChatEngine {
       workspace?: string;
     } = {},
   ): Promise<{ text: string; error?: string; loopSessionId: string }> {
+    const invokeStartedAt = Date.now();
     const loopSessionId = options.loopSessionId ?? newLoopSessionId();
+    const invokeAbort = new AbortController();
+    const onExternalAbort = () => invokeAbort.abort();
+    if (options.signal) {
+      if (options.signal.aborted) invokeAbort.abort();
+      else options.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     // P2:headless invoke 线同样登记起跑人——调用点若仍在请求 ALS 帧内
     // (cron execute-sync / auto-run runner 链)抓到的是请求 actor,
     // 否则 LOCAL_ACTOR;turn 内产物按此署名。
@@ -2097,7 +2149,9 @@ class ChatEngine {
       DECLARE_COMPLETION_TOOL_NAME,
       RECALL_TOOL_NAME,
     ];
+    const invokeHistoryLoadStart = nowMs();
     const storedInvoke = loadLoopSession(loopSessionId);
+    const invokeHistoryLoadMs = elapsedMs(invokeHistoryLoadStart);
     // 轨迹完整性:invoke turn 起跑即落盘 user 消息(与交互 turn 同规——
     // headless 线被杀同样不能连驱动消息都丢)。历史装载摘掉它(防 context
     // 重复),收尾续存按 role+content 去重(防文件重复)。
@@ -2136,6 +2190,7 @@ class ChatEngine {
         // S6：research_log 归属锚 = 显式锚 > 本 invoke 工作区 > engine agentDir。
         options.workspaceAnchor ?? invokeWorkspace,
       );
+    const invokeAssembleStart = nowMs();
     let systemPrompt = await this.assemblePiSystemPrompt(
       env,
       scenario,
@@ -2148,6 +2203,8 @@ class ChatEngine {
     if (resolution.serialToolCalls) systemPrompt += `\n\n${SERIAL_TOOL_CALL_RULE}`;
     // 系统提示落盘(轨迹完整性,与交互 turn 同规):先于本批消息、先于
     // LLM 调用;hash 去重,不变不写。
+    const invokeAssembleMs = elapsedMs(invokeAssembleStart);
+    const invokePromptSections = this.lastPromptSections;
     await persistSystemPromptRecord(loopSessionId, systemPrompt, storedInvoke.systemPrompts, history.length);
     const contextWindow = resolution.model.contextWindow || 200_000;
     // 1.5.3:与交互 turn 同一接线——meta 校准系数 + 收割 options;压缩
@@ -2172,6 +2229,7 @@ class ChatEngine {
       let fullText = '';
       let doneMessages: AgentMessage[] = [];
       let failed: string | null = null;
+      let invokeToolCallCount = 0;
       // 1.2.7(§四) 溢出兜底:与单例 turn 同语义——isContextOverflow 命中则
       // 强制压缩(FORCE_COMPACTION_RATIO)重跑一次,限 1 次;headless 无广播要裁决。
       let overflowRetried = false;
@@ -2203,15 +2261,18 @@ class ChatEngine {
           tools,
           beforeToolCall,
           afterToolCall,
+          signal: invokeAbort.signal,
           transformContext: attemptTransform,
           reasoning: resolution.model.reasoning ? 'low' : undefined,
         })) {
           if (event.type === 'text-delta') fullText += event.delta;
+          if (event.type === 'tool-call') invokeToolCallCount += 1;
           if (event.type === 'error') failed = event.error;
           if (event.type === 'done') doneMessages = event.messages;
         }
         const lastAssistantMsg = [...doneMessages].reverse().find((m) => m.role === 'assistant');
         const willRetry = !overflowRetried && !!failed && !!lastAssistantMsg
+          && !invokeAbort.signal.aborted
           && isContextOverflow(lastAssistantMsg, contextWindow);
         if (!willRetry) break;
         overflowRetried = true;
@@ -2259,6 +2320,28 @@ class ChatEngine {
       const text = lastAssistant
         ? lastAssistant.content.filter((c): c is TextContent => c.type === 'text').map((c) => c.text).join('\n')
         : fullText;
+      emitTurnMetrics({
+        turnId: loopSessionId,
+        scenario: scenario.type,
+        envId: env?.id ?? 'none',
+        providerId: resolution.providerId ?? 'unknown',
+        modelId: resolution.modelId,
+        status: failed && !invokeAbort.signal.aborted ? 'error' : invokeAbort.signal.aborted ? 'skipped' : 'ok',
+        durationMs: Date.now() - invokeStartedAt,
+        historyMessages: history.length,
+        newMessages: doneMessages.length,
+        toolCalls: invokeToolCallCount,
+        promptChars: systemPrompt.length,
+        assembleMs: invokeAssembleMs,
+        historyLoadMs: invokeHistoryLoadMs,
+        compacted: compactedThisTurn,
+        emptyTurn: false,
+        continued: false,
+        hitOutputLimit: (lastAssistant as { stopReason?: string } | undefined)?.stopReason === 'length',
+        domain,
+        usage: lastUsageMsg?.usage ?? undefined,
+        sections: invokePromptSections,
+      });
       return failed ? { text, error: failed } : { text };
     };
 
@@ -2268,6 +2351,10 @@ class ChatEngine {
       (r) => r,
       (err): { text: string; error: string } => ({ text: '', error: err instanceof Error ? err.message : String(err) }),
     );
+    // I2：run 结束后解绑外部停止信号，避免长生命周期 signal 累积监听。
+    void safeRun.finally(() => {
+      options.signal?.removeEventListener('abort', onExternalAbort);
+    });
     // 1.8.7 P5：invoke 线真实收尾（含 detach 后后台跑完）即释放占用。
     if (invokeOccupancyToken) {
       const token = invokeOccupancyToken;

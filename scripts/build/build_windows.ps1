@@ -1070,8 +1070,8 @@ try {
 
     Write-Host "    OK - better-sqlite3 预装完成 (node $bundledNodeVer)" -ForegroundColor Green
 
-    # 前端 GUI（React，frontendDist=src/gui/dist）与 server/cli bundle 由
-    # tauri build 的 beforeBuildCommand 构建；本脚本只管原生运行时预装。
+    # server/cli bundle 由 tauri build 的 beforeBuildCommand 构建（GUI 已随 2.1 删除，
+    # frontendDist=src-tauri/placeholder 占位页）；本脚本只管原生运行时预装。
 
     Write-Host "  OK - 服务端构建完成" -ForegroundColor Green
 

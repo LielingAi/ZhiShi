@@ -14,11 +14,11 @@
 
 |------|------|
 
-| 桌面宿主 | Tauri v2 (Rust)——GUI 窗口（webview 渲染 `src/gui` 产物）+ sidecar Owner、Panel API（term / 端口发现）、Management API、CronTaskManager、托盘（打开会话/exit）、updater、统一日志。三入口（桌面图标/托盘/二次实例）统一聚焦 GUI 主窗口（`--minimized` 开机自启不弹）。已删：W6 减法（invoke_handler 全部 IPC 命令、SearchEngine（tantivy）、browser.rs、sse_proxy、global_shortcut、attachment_protocol、webview2_check、macos 窗框 hacks、workspace_files 命令层（path_safety 保留））+ 1.3.9 tui_launcher（TUI 退役随删） |
+| 桌面宿主 | Tauri v2 (Rust)——**无窗口桌面壳**（2.1 起 GUI 主窗口已删）：sidecar Owner、Panel API（term / 端口发现）、Management API、托盘（打开会话/exit）、updater、统一日志、打包资源。`tauri.conf.json` 的 frontendDist 指向 `src-tauri/placeholder/` 占位页，`create: false` 不建窗口。已删：W6 减法（invoke_handler 全部 IPC 命令、SearchEngine（tantivy）、browser.rs、sse_proxy、global_shortcut、attachment_protocol、webview2_check、macos 窗框 hacks、workspace_files 命令层（path_safety 保留））+ 1.3.9 tui_launcher（TUI 退役随删）+ 2.1 GUI 全家（`src/gui/**` 仅存 git 历史） |
 
 | 后端 | Node.js ≥22 + 自研 loop（`src/server/loop/`，pi 底座钉版；单例 Sidecar，会话按环境分线；1.8.7 P3b 起引擎按线并存——per-line busy/steering/abort + 空闲回收，「当前线」per-actor，本机单 actor 语义不变） |
 
-| 通信 | GUI ↔ Sidecar 直连 HTTP+SSE+WS（127.0.0.1）；Rust panel_api 代理 term/管理面（reqwest via `local_http` 模块）；远端模式（团队大脑）走内建回环中继 `remote_relay` + `resources/relay.cjs`（等价 ssh -L 的哑 TCP 管道，绕 webview 混合内容/CORS 双闸，见 `docs/design/2.0.3-remote-relay.md`） |
+| 通信 | TUI/CLI ↔ Sidecar 直连 HTTP+SSE+WS（127.0.0.1）；Rust panel_api 代理 term/管理面（reqwest via `local_http` 模块）；远端模式（团队大脑）走内建回环中继 `remote_relay` + `resources/relay.cjs`（等价 ssh -L 的哑 TCP 管道，绕浏览器混合内容/CORS 双闸，见 `docs/design/2.0.3-remote-relay.md`） |
 
 | 运行时 | 单一 Node.js ≥22（Sidecar / MCP Server / CLI），内置于应用包 |
 
@@ -36,13 +36,13 @@
 
 - `src/cli/` — `zhishi` CLI（同步到 `~/.zhishi/bin/`），产品能力的统一入口
 
-- `src/gui/` — GUI 主窗口（React + zustand + xterm；会话/环境/决策/历史/研究档案分屏看板）
+- `src/gui/` — 已于 2.1 整体删除（仅存 git 历史）。当前无 GUI 产物；交互面是 `src/tui/` + `zhishi` CLI。
 
 - `src/shared/` — 共享类型（server / cli 等消费）
 
-- `src-tauri/` — Tauri Rust 层（GUI 窗口 + sidecar 生命周期；`tauri.conf.json` 的 frontendDist 指向 `src/gui/dist` 构建产物）
+- `src-tauri/` — Tauri Rust 层（无窗口桌面壳 + sidecar 生命周期；`tauri.conf.json` 的 frontendDist 指向 `src-tauri/placeholder/` 占位页）
 
-- `bundled-skills/` — 13 个内置技能：agent-browser / ai-security / app-automation / binary-exploit / download-anything / native-code-loop / pentest / range-ops / task-alignment / task-implement / vuln-triage / whitebox-audit / zhishi-cli
+- `bundled-skills/` — 4 个工具侧技能（agent-browser / download-anything / range-ops / zhishi-cli）：随包分发的脚本/模板/文档，启动时同步到 `~/.zhishi/skills/` 并软链到 `.claude/skills` 供外部 CLI 发现；原生 pi loop 的技能注入层已于 1.5.1 删除，方法论类知识已迁 `expert.db`
 
 - `bundled-environments/` — 环境类型（P1 E4 起）：ai-security / code-audit / dev / fuzz / fuzz-vm / pentest / pentest-vm / pwn / pwn-vm / pwn-win / rev（docker / VM；pwn-win 为首个 Windows guest 配方，初始化脚本 setup.ps1）。新增环境类型 = 建目录 + bump `ENVIRONMENT_RECIPES_VERSION`（src-tauri/src/commands.rs）
 
@@ -106,7 +106,7 @@
 
 |---------|------|
 
-| GUI 操作 / 会话 / 环境 / 决策 / 研究档案 | `docs/user-guide.md` + `docs/roadmap.md`；TUI 时代规范（`docs/spec/tui_tech_spec.md` / `tui-rebuild-plan.md`）已退役归档，仅历史 |
+| TUI 操作 / 会话 / 环境 / 决策 / 研究档案 | `docs/user-guide.md` + `docs/roadmap.md`；TUI 时代规范（`docs/spec/tui_tech_spec.md` / `tui-rebuild-plan.md`）已退役归档，仅历史 |
 
 | 环境内长驻进程通道 / env_bg | `docs/spec/env-bg-design.md` |
 
@@ -243,7 +243,7 @@ Agents 同步触发 `schedulePreWarm()`（500ms 防抖），Model 同步**不**�
 
 - 内置 8 家：`anthropic-api`、`deepseek`（anthropic 兼容端点）、`openai`、`moonshot`（Kimi，OpenAI 格式）、`dashscope`（通义）、`zhipu`（智谱）、`siliconflow`（硅基流动聚合）、`kimi`（pi 内置 kimi-coding，合成条目）。定义在 `src/shared/config-types.ts::PRESET_PROVIDERS`——新供应商照此结构加（`apiProtocol: 'openai'` 即走 OpenAI completions；pi 按 `Model.api` 显式选协议，不做 baseUrl 探测）。
 - 模型列表拉取：`src/server/utils/provider-models.ts`——`modelListUrl` 优先（set-key 后自动拉取，`parseProviderModelsResponse` 兼容 OpenAI/anthropic 双形状，上限 200 条）；失败降级不阻塞。发现模型写 `config.presetCustomModels`。
-- 配置入口：CLI `zhishi model set-key/list/verify/set-default`；GUI 设置页（模型/供应商管理——选模型只显示已配置供应商，`/chat/model` 带 providerId 防跨供应商撞名）。
+- 配置入口：CLI `zhishi model set-key/list/verify/set-default`；TUI `Alt+x` 切换（模型/供应商管理——选模型只显示已配置供应商，`/chat/model` 带 providerId 防跨供应商撞名）。
 
 - `intel.db`（`~/.zhishi/`，better-sqlite3，WAL）：NVD CVE（窗口分级 minimal/window/full，默认 minimal）+ exploit-db 索引（只存 CSV 索引行，PoC 文件不落盘）+ nuclei 模板索引（1.1.4：`nuclei_templates(cve_id, template_path)`，只存目录不存正文——模板内容给 GitHub 链接）。FTS5 全文检索，查询按需直查库、不做启动预载。
 - 更新：`zhishi intel update [--mode minimal|window|full] [--nuclei-file <本地 cves.json>]`（走 sidecar admin API）。NVD 走 API 2.0 增量（lastModStartDate 水位）+ 断点续传；exploit-db 拉 GitLab CSV 整体替换（解析层按 id 首行去重——真实 CSV 有重复行）。**网络错误/超时/响应体读取失败都进指数退避重试**（NVD 单页 6.4MB，慢网络实测 90s+，超时 120s）；`maxSizeMb` 超限删最旧。
@@ -259,8 +259,8 @@ Agents 同步触发 `schedulePreWarm()`（500ms 防抖），Model 同步**不**�
 - 每个环境一条独立会话线：映射文件 `~/.zhishi/env-sessions.json`，行键 = `${规范化workspace}::${环境键}` → loopSessionId（`src/server/environment/env-sessions.ts`，写走 withFileLock + tmp+rename）。环境键：env → `env:<id>`、recipe → `recipe:<instanceId>`、host → `host`；workspace 键一律 resolve + 统一正斜杠（斜杠漂移是活体坑）。
 - 1.8.7 P3b 双线制：行键加归属段 = `${规范化workspace}::${owner|shared}::${环境键}`（读 = 私有键 → 共享键 → 旧两段式键回读，R3；写只写新格式）。线的 owner/shared 元数据在 `~/.zhishi/line-ownership.json`（`src/server/loop/line-ownership.ts`）；归属未知旧线的文档化缺省 = 全员可读、operator+ 可写（权限矩阵 `src/server/auth/line-access.ts`）。`line/share` + `line/unshare`（`src/server/loop/line-admin.ts`）转共享/转回私有并重挂映射行归属段。
 - 联动：`environment/select` busy 前置闸（先于落盘，「响应进行中，先 Esc 停止再切换环境」）→ 落盘 → `switchEnvSession` 切线（有映射接线/无映射开新线/同环境幂等；旧线先回填映射防丢）。新线的映射写盘点在 `ensureSessionBound` 绑定之后——映射永不指向无绑定的线。
-- 启动恢复 env-aware：引擎 `restorePiSession` + GUI 会话恢复都按「当前选定环境」接线；「按全 workspace 最新 meta 接线」旧语义已废除（分线下最新多半是别的环境的线）。`resetPiChat` 同步清当前环境键的映射（防旧历史复活）。cron（1.2.6 批次 B 起）走 `invokePiSession` 独立 invoke 通道——不切引擎线、不进 steering/队列，按任务 meta 的 loopSessionId 解析目标线（无绑定当场愈合开线），读该线历史跑完续存回同一条线（文件锁串行化）；仅无 sessionId 的兜底分支跟随引擎当前线。
-- 交互正门：GUI 主窗口（1.3.9 起 TUI 退役；TUI 正门 `enterGate`/`gateReentry` 与终端鼠标捕获（1.1.6 受控恢复）等 TUI 渲染细节随删——现 attach 终端为 xterm + WS pty 双模式）。
+- 启动恢复 env-aware：引擎 `restorePiSession` + TUI 会话恢复都按「当前选定环境」接线；「按全 workspace 最新 meta 接线」旧语义已废除（分线下最新多半是别的环境的线）。`resetPiChat` 同步清当前环境键的映射（防旧历史复活）。cron（1.2.6 批次 B 起）走 `invokePiSession` 独立 invoke 通道——不切引擎线、不进 steering/队列，按任务 meta 的 loopSessionId 解析目标线（无绑定当场愈合开线），读该线历史跑完续存回同一条线（文件锁串行化）；仅无 sessionId 的兜底分支跟随引擎当前线。
+- 交互正门：**TUI（`src/tui/`，Go + Bubble Tea，2.1 起唯一交互面）+ `zhishi` CLI**。GUI 主窗口已于 2.1 删除；attach 终端为 xterm + WS pty 双模式。
 
 
 
@@ -476,7 +476,7 @@ node --import tsx/esm src/cli/zhishi.ts agent <subcommand>     # 管理子代理
 node scripts/build/npm-package.mjs                # 装配 npm 包到 dist/npm（当前平台 TUI 二进制）
 node scripts/build/npm-package.mjs --all-platforms --pack   # 发版：5 平台二进制 + tgz
 
-npm run tauri:dev                 # Tauri 开发模式（GUI 窗口 + sidecar + vite HMR）
+npm run tauri:dev                 # Tauri 无窗口桌面壳开发模式（sidecar；frontendDist=placeholder，无 vite HMR）
 
 ./scripts/dev/build_dev.sh        # Debug 构建
 
@@ -624,7 +624,7 @@ Team Hub 服务端（`zhishi-hub/`）从未随本仓库分发，且已被确认�
 
 
 
-**（2026-08-27 追记：1.3.9 起 TUI 退役、1.4.0 GUI 正式发版——本节成稿时的「CLI + agent 全屏 TUI，无窗口」形态已演进为「GUI 主窗口 + CLI」；下列删除清单仍为事实，形态描述为历史。）**
+**（2026-08-27 追记：1.3.9 起 TUI 退役、1.4.0 GUI 正式发版——本节成稿时的「CLI + agent 全屏 TUI，无窗口」形态一度演进为「GUI 主窗口 + CLI」；下列删除清单仍为事实，形态描述为历史。2026 当前版 2.x 已再次反转：GUI 主窗口删除、TUI 回归唯一交互面，见文件首段。）**
 
 产品形态从「桌面 GUI 应用」转为 **CLI（`zhishi` 命令）+ agent 全屏 TUI，无窗口**，方向为安全研究员。以下能力已删除；代码或存档文档中如出现相关描述，均为历史残留：
 

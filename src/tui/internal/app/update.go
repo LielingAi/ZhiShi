@@ -2204,6 +2204,9 @@ func taskRow(t client.TaskInfo) row {
 	if len(t.Tags) > 0 {
 		desc += " #" + strings.Join(t.Tags, " #")
 	}
+	if len(t.DependsOn) > 0 {
+		desc += " deps:" + strings.Join(t.DependsOn, ",")
+	}
 	return row{Key: t.ID, Title: name, Desc: desc, Flag: t.Status,
 		Dim: t.Status == "done" || t.Status == "archived"}
 }

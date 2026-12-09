@@ -36,7 +36,7 @@
  * → 空档案（读侧容错，研究不因档案 IO 故障而阻塞）。
  */
 
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { getZhiShiDataDir } from '../utils/app-dirs';
@@ -187,9 +187,53 @@ function serializeBody(body: ArchiveFileBody): string {
 }
 
 /** 读档案（缺失/损坏 → 空档案；IO 容错，研究不因档案故障阻塞）。 */
+interface ArchiveCacheEntry {
+  mtimeMs: number;
+  size: number;
+  snapshot: ArchiveSnapshot;
+}
+
+const archiveCache = new Map<string, ArchiveCacheEntry>();
+const ARCHIVE_CACHE_MAX = 64;
+let archiveCacheHits = 0;
+
+/** 测试/诊断：清空缓存并重置命中计数。 */
+export function resetArchiveCacheForTests(): void {
+  archiveCache.clear();
+  archiveCacheHits = 0;
+}
+
+/** 测试/诊断：缓存命中与规模。 */
+export function archiveCacheStatsForTests(): { hits: number; size: number } {
+  return { hits: archiveCacheHits, size: archiveCache.size };
+}
+
+function cloneArchiveSnapshot(snapshot: ArchiveSnapshot): ArchiveSnapshot {
+  return {
+    ...snapshot,
+    entities: snapshot.entities.map((e) => ({
+      ...e,
+      links: [...e.links],
+      ...(e.against ? { against: [...e.against] } : {}),
+    })),
+    corrections: snapshot.corrections.map((c) => ({ ...c })),
+  };
+}
+
 export function loadArchive(sessionId: string, options?: ArchiveStoreOptions): ArchiveSnapshot {
   const file = archiveFile(sessionId, archiveDir(options));
-  if (!existsSync(file)) return emptyArchive(sessionId);
+  let stat: { mtimeMs: number; size: number };
+  try {
+    const rawStat = statSync(file);
+    stat = { mtimeMs: rawStat.mtimeMs, size: rawStat.size };
+  } catch {
+    return emptyArchive(sessionId);
+  }
+  const cached = archiveCache.get(file);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    archiveCacheHits += 1;
+    return cloneArchiveSnapshot(cached.snapshot);
+  }
   let raw: string;
   try {
     raw = readFileSync(file, 'utf-8');
@@ -198,12 +242,18 @@ export function loadArchive(sessionId: string, options?: ArchiveStoreOptions): A
   }
   const body = parseBody(raw);
   if (!body) return emptyArchive(sessionId);
-  return {
+  const snapshot: ArchiveSnapshot = {
     sessionId,
     entities: body.entities,
     corrections: body.corrections,
     updatedAt: body.meta.updatedAt,
   };
+  archiveCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, snapshot });
+  if (archiveCache.size > ARCHIVE_CACHE_MAX) {
+    const first = archiveCache.keys().next().value;
+    if (first) archiveCache.delete(first);
+  }
+  return cloneArchiveSnapshot(snapshot);
 }
 
 /**
@@ -254,6 +304,8 @@ async function mutateArchive(
     };
     next = fn(draft);
     writeFileAtomic(file, serializeBody(next));
+    // I2：本进程写入后立即失效，下一次 load 重新读盘。
+    archiveCache.delete(file);
   });
   return next;
 }
@@ -645,7 +697,8 @@ export function renderArchiveForInjection(snapshot: ArchiveSnapshot | undefined,
   const open = byKind('question').filter((e) => e.status === 'open').slice(0, 4);
   const pendingHyp = byKind<ArchiveEntity>('hypothesis').filter((e) => e.status === 'pending').slice(0, 4);
   const recentEvidence = byKind<ArchiveEntity>('evidence').slice(-3).reverse();
-  const findings = byKind<ArchiveEntity>('finding').filter((e) => e.status !== 'corrected').slice(-3).reverse();
+  const findings = byKind<ArchiveEntity>('finding').filter((e) => e.status === 'established').slice(-3).reverse();
+  const doubtfulFindings = byKind<ArchiveEntity>('finding').filter((e) => e.status === 'doubtful').slice(-3).reverse();
   const needsReview = snapshot.entities.filter((e) => e.needsReview).slice(0, 4);
 
   // 1.7.2 M4:validTo < now → 事实已失效(过期标注,不删除——归档是审计资产)。
@@ -654,6 +707,31 @@ export function renderArchiveForInjection(snapshot: ArchiveSnapshot | undefined,
       .filter((e) => e.validTo && Date.parse(e.validTo) < now)
       .map((e) => e.id),
   );
+
+  /** 非正常状态必须在注入行内显式标注，避免模型把存疑/已推翻当成成立。 */
+  const statusTagOf = (e: ArchiveEntity): string => {
+    if (e.kind === 'evidence') {
+      if (e.status === 'overturned') return ' [已推翻]';
+      if (e.status === 'doubtful') return ' [存疑]';
+      return '';
+    }
+    if (e.kind === 'finding') {
+      if (e.status === 'doubtful') return ' [存疑]';
+      if (e.status === 'corrected') return ' [已纠正]';
+      return '';
+    }
+    if (e.kind === 'hypothesis') {
+      if (e.status === 'falsified') return ' [已证伪]';
+      if (e.status === 'abandoned') return ' [已放弃]';
+      return '';
+    }
+    if (e.kind === 'question') {
+      if (e.status === 'resolved') return ' [已解决]';
+      if (e.status === 'abandoned') return ' [已放弃]';
+      return '';
+    }
+    return '';
+  };
 
   const lines: string[] = [];
   const group = (title: string, items: ArchiveEntity[]): void => {
@@ -666,13 +744,14 @@ export function renderArchiveForInjection(snapshot: ArchiveSnapshot | undefined,
       const staleRefs = refs.filter((r) => expiredIds.has(r));
       const expiredTag = expiredIds.has(e.id) ? ' [已过期]' : '';
       const staleTag = staleRefs.length > 0 ? `（过期引用 ${staleRefs.join(' ')}）` : '';
-      lines.push(`  ${e.id} ${oneLineText(e.text, 90)}${expiredTag}${refs.length > 0 ? `（${refs.join(' ')}）` : ''}${against.length > 0 ? `（反证 ${against.join(' ')}）` : ''}${staleTag}`);
+      lines.push(`  ${e.id} ${oneLineText(e.text, 90)}${statusTagOf(e)}${expiredTag}${refs.length > 0 ? `（${refs.join(' ')}）` : ''}${against.length > 0 ? `（反证 ${against.join(' ')}）` : ''}${staleTag}`);
     }
   };
   group('待答问题', open);
   group('当前假设', pendingHyp);
   group('最新证据', recentEvidence);
   group('已确立结论', findings);
+  group('存疑结论', doubtfulFindings);
   group('待复核', needsReview);
 
   const header = '<zhishi-research-archive>\n研究档案（本会话显式研究状态，随研究持续更新）——你每轮基于它继续，不要从历史脑补；有进展/证伪/新结论时用 research_archive 工具更新它：';
@@ -730,7 +809,7 @@ export function renderArchiveForReport(snapshot: ArchiveSnapshot | undefined): s
   // 不进纠正台账，理由在 note: 链接里）。
   const abandoned = snapshot.entities.filter((e) => e.status === 'abandoned');
   if (falsified.length > 0 || otherCorrected.length > 0 || abandoned.length > 0 || snapshot.corrections.length > 0) {
-    const lines: string[] = [];
+  const lines: string[] = [];
     for (const e of [...falsified, ...otherCorrected]) {
       const corr = snapshot.corrections.filter((c) => c.targetId === e.id).at(-1);
       const by = corr ? (corr.by === 'human' ? '人纠正' : '模型自证伪') : '状态已翻转';

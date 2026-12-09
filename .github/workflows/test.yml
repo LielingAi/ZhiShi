@@ -6,7 +6,7 @@ name: Test
 on:
   pull_request:
   push:
-    branches: [main, 'dev/**']
+    branches: [main, master, 'dev/**']
 
 # Cancel superseded runs on the same ref to save CI minutes.
 concurrency:

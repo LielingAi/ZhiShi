@@ -30,6 +30,7 @@ import { writeFileAtomic } from 'zhishi-loop-core/file-lock';
 
 import { recordTrustTransition } from '../memory/trust';
 import { validateCronExpression } from './cron';
+import { dependencyGraphError } from './dep-graph';
 import {
   assertSafeTaskId,
   buildTaskDocs,
@@ -77,7 +78,8 @@ export type TaskOpErrorCode =
   | 'agent_source_must_be_cli'
   | 'not_found'
   | 'already_deleted'
-  | 'update_rejected_running';
+  | 'update_rejected_running'
+  | 'accept_requires_verifying';
 
 /**
  * Rust 把 `TaskOpError` 序列化成 JSON 字符串塞进 `error` 字段（见
@@ -319,6 +321,13 @@ export async function taskCreateDirect(
       deleted: false,
     };
     copyTaskOptionalFields(task, payload);
+    if (task.dependsOn && task.dependsOn.length > 0) {
+      const existingTasks = await store.load();
+      const byId = new Map(existingTasks.map((t) => [t.id, t] as const));
+      byId.set(task.id, task);
+      const depError = dependencyGraphError(task.id, task.dependsOn, byId);
+      if (depError) reject(depError);
+    }
     if (providerId !== undefined) task.providerId = providerId;
     if (model !== undefined) task.model = model;
     if (runtime !== undefined) task.runtime = runtime;
@@ -363,6 +372,10 @@ function copyTaskOptionalFields(task: Task, payload: Record<string, unknown>): v
   if (mcp !== undefined) task.mcpEnabledServers = mcp;
   const sourceThoughtId = optionalString(payload.sourceThoughtId);
   if (sourceThoughtId !== undefined) task.sourceThoughtId = sourceThoughtId;
+  const dependsOn = optionalStringArray(payload.dependsOn);
+  if (dependsOn !== undefined) {
+    task.dependsOn = dependsOn.length > 0 ? dependsOn : undefined;
+  }
   const notification = readNotification(payload.notification);
   if (notification !== undefined) task.notification = notification;
   const dispatchTarget = readEnum(payload.dispatchTarget, ['local', 'hub'] as const);
@@ -445,6 +458,13 @@ export async function taskCreateFromAlignment(
       deleted: false,
     };
     copyTaskOptionalFields(task, payload);
+    if (task.dependsOn && task.dependsOn.length > 0) {
+      const existingTasks = await store.load();
+      const byId = new Map(existingTasks.map((t) => [t.id, t] as const));
+      byId.set(task.id, task);
+      const depError = dependencyGraphError(task.id, task.dependsOn, byId);
+      if (depError) reject(depError);
+    }
     if (providerId !== undefined) task.providerId = providerId;
     if (model !== undefined) task.model = model;
     if (runtime !== undefined) task.runtime = runtime;
@@ -507,6 +527,16 @@ export async function taskUpdate(
   return runOp(async () => {
     const id = readTaskId(payload.id);
     let scheduleChanged = false;
+    // I3：更新依赖前做图校验（缺失/自依赖/环）。
+    const nextDeps = optionalStringArray(payload.dependsOn);
+    if (nextDeps !== undefined) {
+      const existingTasks = await store.load();
+      const byId = new Map(existingTasks.map((t) => [t.id, t] as const));
+      const current = byId.get(id);
+      if (current) byId.set(id, { ...current, dependsOn: nextDeps.length > 0 ? nextDeps : undefined });
+      const depError = dependencyGraphError(id, nextDeps, byId);
+      if (depError) reject(depError);
+    }
     const updated = await store.mutate(id, (task) => {
       if (task.deleted) reject(taskOpError('already_deleted', 'task has been deleted'));
       if (task.status === 'running' || task.status === 'verifying') {
@@ -587,6 +617,10 @@ function applyTaskUpdate(task: Task, payload: Record<string, unknown>): Task {
   if (flagEnabled(payload.clearProviderOverride)) {
     next.providerId = undefined;
     next.model = undefined;
+  }
+  const dependsOn = optionalStringArray(payload.dependsOn);
+  if (dependsOn !== undefined) {
+    next.dependsOn = dependsOn.length > 0 ? dependsOn : undefined;
   }
   const permissionMode = optionalString(payload.permissionMode);
   if (permissionMode !== undefined) {
@@ -696,7 +730,8 @@ async function applyTransition(
   actor: TransitionActor,
   source: TransitionSource | undefined,
   message: string | undefined,
-  options: TaskOpOptions
+  options: TaskOpOptions,
+  acceptance?: Task['acceptance'],
 ): Promise<TransitionOutcome> {
   if (to === 'deleted') {
     // 与 Rust 同一条（from/to 都填 Deleted）：CLI 靠 code 判断，不是文案。
@@ -719,7 +754,13 @@ async function applyTransition(
     const transition: StatusTransition = { from, to, at: now, actor, source };
     if (message !== undefined) transition.message = message;
     written = transition;
-    const next: Task = { ...task, status: to, updatedAt: now, statusHistory: [...task.statusHistory, transition] };
+    const next: Task = {
+      ...task,
+      status: to,
+      updatedAt: now,
+      statusHistory: [...task.statusHistory, transition],
+      ...(acceptance ? { acceptance } : {}),
+    };
     // 进 running 即记一次执行时刻（列表"最近执行"列的数据源）。
     if (to === 'running') next.lastExecutedAt = now;
     return next;
@@ -782,6 +823,54 @@ export async function taskUpdateStatus(
       options
     );
     return { ok: true, task, transition };
+  });
+}
+
+// ============ accept（verifying → done，正式验收） ============
+
+/**
+ * I3：正式验收路径。只允许 verifying → done；记录验收人/时间/可选产物哈希。
+ * 不改变直接 done 的旧路径（系统 endCondition / AI exit 不受影响）。
+ */
+export async function taskAccept(
+  store: TaskStore,
+  payload: Record<string, unknown>,
+  options: TaskOpOptions = {}
+): Promise<TaskOpResult> {
+  return runOp(async () => {
+    const id = readTaskId(payload.id);
+    const note = optionalString(payload.note);
+    const artifactHash = optionalString(payload.artifactHash);
+    if (artifactHash !== undefined && !/^[0-9a-f]{64}$/i.test(artifactHash)) {
+      reject('artifactHash must be a 64-char SHA-256 hex string');
+    }
+    const actor = readEnum(payload.actor, TRANSITION_ACTORS) ?? 'user';
+    const source = readEnum(payload.source, TRANSITION_SOURCES) ?? 'ui';
+    const task = await store.get(id);
+    if (!task) reject(taskOpError('not_found', `task not found: ${id}`));
+    if (task.status !== 'verifying') {
+      reject(taskOpError(
+        'accept_requires_verifying',
+        `task must be verifying before accept (current: ${task.status})`,
+      ));
+    }
+    const acceptance: Task['acceptance'] = {
+      by: options.actorName ?? actor,
+      at: Date.now(),
+      ...(note !== undefined ? { note } : {}),
+      ...(artifactHash !== undefined ? { artifactHash } : {}),
+    };
+    const { task: accepted, transition } = await applyTransition(
+      store,
+      id,
+      'done',
+      actor,
+      source,
+      note ?? 'accepted',
+      options,
+      acceptance,
+    );
+    return { ok: true, task: accepted, transition };
   });
 }
 

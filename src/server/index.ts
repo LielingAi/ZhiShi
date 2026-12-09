@@ -100,8 +100,9 @@ import { isKimiCodingProvider } from './loop/pi-provider';
 import { pendingBoundaryAsks, respondBoundaryAsk } from './loop/boundary-ask';
 // 1.3.2 决策面板:pending 注册表 + 重连重放。
 import { pendingDecisions, respondDecision, getDecision } from './loop/decision';
+import { setTaskStateDataDirResolver } from './loop/task-state';
 // 越界/决策应答落盘 transcript 的持久化通道。
-import { appendLoopMessages, defaultLoopSessionDir, loadLoopSession, loopSessionFile } from 'zhishi-loop-core/session';
+import { appendLoopMessages, defaultLoopSessionDir, loadLoopSession, loopSessionFile, setLoopSessionIoMetricsHook } from 'zhishi-loop-core/session';
 // 1.3.3:历史面板 wire 回放(loop jsonl → 完整 wire 消息,含决策块)。
 import { buildLoopWireMessages } from './loop/wire-replay';
 // 1.8.7 P1 团队大脑:绑址参数化 + 鉴权闸 + 角色分类 + CORS 收紧 + auth 管理面。
@@ -199,6 +200,7 @@ async function ensureAgentDir(dir: string): Promise<string> {
 // Playwright 锁清理（skills seed/配置写侧随注入面瘦身删除）。
 // ============= END SKILLS CONFIG & SEED =============
 import { cleanupStalePlaywrightProfile, seedEnvironmentRecipes, seedToolSkills } from './skills-config';
+import { pruneRecallEvents } from './memory/store';
 import { seedBundledExpert } from './expert/seed';
 /**
  * Validate that the agent directory is safe to access.
@@ -421,6 +423,10 @@ async function routeAdminApi(pathname: string, payload: Record<string, unknown>)
   if (route === 'intel/search') return await api.handleIntelSearch(payload as Parameters<typeof api.handleIntelSearch>[0]);
   if (route === 'expert/list') return await api.handleExpertList(payload as Parameters<typeof api.handleExpertList>[0]);
   if (route === 'expert/show') return await api.handleExpertShow(payload as Parameters<typeof api.handleExpertShow>[0]);
+  if (route === 'expert/history') return await api.handleExpertHistory(payload as Parameters<typeof api.handleExpertHistory>[0]);
+  if (route === 'expert/rollback') return await api.handleExpertRollback(payload as Parameters<typeof api.handleExpertRollback>[0]);
+  if (route === 'expert/validate') return await api.handleExpertValidate(payload as Parameters<typeof api.handleExpertValidate>[0]);
+  if (route === 'expert/validations') return await api.handleExpertValidations(payload as Parameters<typeof api.handleExpertValidations>[0]);
   if (route === 'expert/add') return await api.handleExpertAdd(payload as Record<string, unknown>);
   if (route === 'expert/update') return await api.handleExpertUpdate(payload as Record<string, unknown>);
   if (route === 'expert/rm') return await api.handleExpertRm(payload as Parameters<typeof api.handleExpertRm>[0]);
@@ -456,7 +462,8 @@ async function routeAdminApi(pathname: string, payload: Record<string, unknown>)
   if (route === 'task/run') return await api.handleTaskRun(payload as Parameters<typeof api.handleTaskRun>[0]);
   if (route === 'task/rerun') return await api.handleTaskRerun(payload as Parameters<typeof api.handleTaskRerun>[0]);
   if (route === 'task/update') return await api.handleTaskUpdate(payload);
-  if (route === 'task/update-status') return await api.handleTaskUpdateStatus(payload);
+        if (route === 'task/update-status') return await api.handleTaskUpdateStatus(payload);
+        if (route === 'task/accept') return await api.handleTaskAccept(payload);
   if (route === 'task/append-session') return await api.handleTaskAppendSession(payload as Parameters<typeof api.handleTaskAppendSession>[0]);
   if (route === 'task/archive') return await api.handleTaskArchive(payload as Parameters<typeof api.handleTaskArchive>[0]);
   if (route === 'task/delete') return await api.handleTaskDelete(payload as Parameters<typeof api.handleTaskDelete>[0]);
@@ -535,6 +542,20 @@ const currentAgentDir = await ensureAgentDir(agentDir);
   // dead, and so a sync write-throw can flip the bit immediately.
   setStdioBrokenProbe(isStdioBroken, markStdioBroken);
   initLogger(getClients);
+  // I1：任务状态层持久化（显式注册；未注册 = 关闭，测试零副作用）。
+  setTaskStateDataDirResolver(() => getZhiShiDataDir());
+  // I0 观测：把 loop-session 的读/写放大接到统一 [perf] 日志（未注册时零开销）。
+  setLoopSessionIoMetricsHook((m) => {
+    emitPerfTrace({
+      trace: 'storage_io',
+      phase: m.op,
+      sessionId: m.id,
+      sizeBytes: m.writeBytes > 0 ? m.writeBytes : m.readBytes,
+      durationMs: m.durationMs,
+      count: m.messages,
+      detail: { readBytes: m.readBytes, writeBytes: m.writeBytes },
+    });
+  });
   startupBeacon('initLogger done — switching to console.log');
 // 1.3.7 场景 1：存量 vm 环境条目「实例即环境」一次性迁移（config.json
   // + env-sessions/env-selection 引用同步）。幂等（无旧条目零写盘）、
@@ -925,6 +946,7 @@ if (pathname === '/chat/stream' && request.method === 'GET') {
         const streamLineParam = url.searchParams.get('sessionId');
         const attach = url.searchParams.get('attach') === '1';
         const activeLine = getActiveLoopSessionId();
+        const streamActor = currentActor();
         if (streamLineParam && (attach || streamLineParam !== activeLine)) {
           const addr = resolveLineAddress(streamLineParam);
           if (addr === 'unknown') {
@@ -944,7 +966,11 @@ if (pathname === '/chat/stream' && request.method === 'GET') {
         }
         const streamLine = streamLineParam ?? activeLine;
         // 按线分流：每个 TUI 只收「全局 + 自己当前线」事件。
-        const { client, response } = createSseClient(() => {}, { line: streamLine });
+        const { client, response } = createSseClient(() => {}, {
+          line: streamLine,
+          // I3：headless/已回收线的 fallback fan-out 前先做线读权限判断。
+          canReadLine: (line) => canReadLine(streamActor, getLineOwnership(line)),
+        });
         if (isPiEngine()) {
           client.send('chat:init', getPiAgentState(streamLine));
           const piStreamingId = getPiStreamingAssistantId(streamLine);
@@ -953,7 +979,6 @@ if (pathname === '/chat/stream' && request.method === 'GET') {
             client.send('chat:message-replay', { message, replayKind: 'cold-history' });
           });
           // 重连重放待答请求，归属与权限均按目标线判定。
-          const streamActor = currentActor();
           for (const ask of pendingBoundaryAsks()) {
             if (ask.sessionId && ask.sessionId !== streamLine && hasLiveEngine(ask.sessionId)) continue;
             if (ask.sessionId && !canReadLine(streamActor, getLineOwnership(ask.sessionId))) continue;
@@ -1642,6 +1667,15 @@ return new Response('Not Found', { status: 404 });
       // at each sweep so day-rollovers are reflected.
       startPeriodicSweep(collectActivePaths);
       cleanupStalePlaywrightProfile();
+      // I3：recall_events 保留策略——已结算且超过 180 天的检索记录清理。
+      try {
+        const prunedRecalls = pruneRecallEvents({ baseDir: getZhiShiDataDir() });
+        if (prunedRecalls > 0) {
+          console.log(`[memory] pruned ${prunedRecalls} old recall_events`);
+        }
+      } catch (err) {
+        console.warn('[memory] recall_events prune failed (non-fatal):', err instanceof Error ? err.message : String(err));
+      }
 // Issue #194 follow-up — one-time scrub for stale agent.runtimeConfig
       // fields from before buildRuntimeChangePatch existed. Idempotent via
       // per-agent `_runtimeConfigScrubV1` marker; subsequent boots short-

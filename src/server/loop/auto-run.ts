@@ -42,6 +42,8 @@ import type { InteractionScenario } from '../system-prompt';
 import { broadcast } from '../sse';
 import { invokePiSession, getPiAgentState, getEnvSessionBinding } from './chat-engine';
 import { appendLoopMessages, loadLoopSession, newLoopSessionId } from 'zhishi-loop-core/session';
+import { loadTaskState, recordTaskNegativeEvidence, renderDeadEndNudge, setTaskVerificationState, upsertTaskState, type TaskVerificationState } from './task-state';
+import { createEnvExecTool } from './tools';
 import { loadArchive } from './archive';
 import { getResearchEventById, listResearchEvents } from '../memory/store';
 import { findEnvironmentEntry, listEnvironmentsWithBuiltin } from '../environment/registry';
@@ -72,6 +74,19 @@ export interface AutoRunDeclaration {
   evidenceRefs: Array<number | string>;
 }
 
+/** 独立验证规范：由 harness 在目标环境执行固定命令，模型不能改。 */
+export interface AutoRunVerificationSpec {
+  command: string;
+  timeoutMs?: number;
+  expectExitCode?: number;
+  expectContains?: string;
+  /** 差分验证：同一命令在 baseline 环境（通常是已修复版本）再跑一次。 */
+  baselineEnvKey?: string;
+  /** baseline 期望退出码（默认 1 = 漏洞已修复/不触发）。 */
+  baselineExpectExitCode?: number;
+  baselineExpectContains?: string;
+}
+
 /**
  * auto-run 记录(落盘 <数据目录>/auto-runs/<id>.json,可追溯)。1.7.7 契约
  * 核心形状 + additive 服务端簿记字段;policy/verdictPackage 等旧字段不再写,
@@ -89,6 +104,8 @@ export interface AutoRunRecord {
   pauseReason?: string;
   /** 空转推进话术(缺省 = 内置通用话术;STALL_PROMPT_OFF = 关闭,纯继续)。 */
   stallPrompt?: string;
+  /** 独立验证命令（可选；提供即成为完成闸门）。 */
+  verification?: AutoRunVerificationSpec;
   createdAt: string;
   updatedAt: string;
   // ---- additive(服务端簿记,不进启动契约):workspace 归属/轮次/声明 ----
@@ -127,6 +144,8 @@ export interface AutoRunStartInput {
   criteria?: unknown;
   /** 空转推进话术(可选;缺省 = 内置通用话术;'off' = 关闭,纯继续)。 */
   stallPrompt?: unknown;
+  /** 独立验证：固定命令 + 期望退出码/输出（可选）。 */
+  verification?: unknown;
 }
 
 export interface ValidateStartOptions {
@@ -150,6 +169,83 @@ function cleanStallPrompt(v: unknown): string | undefined {
   const t = cleanText(v);
   if (!t) return undefined;
   return t === STALL_PROMPT_OFF ? STALL_PROMPT_OFF : t;
+}
+
+/** 解析独立验证规范；undefined = 未提供，false = 格式非法。 */
+function parseVerificationSpec(v: unknown): AutoRunVerificationSpec | undefined | false {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'object') return false;
+  const o = v as Record<string, unknown>;
+  const command = cleanText(o.command);
+  if (!command) return false;
+  const timeoutMs =
+    typeof o.timeoutMs === 'number' && Number.isFinite(o.timeoutMs) && o.timeoutMs > 0
+      ? Math.min(Math.floor(o.timeoutMs), 30 * 60_000)
+      : undefined;
+  const expectExitCode =
+    typeof o.expectExitCode === 'number' && Number.isInteger(o.expectExitCode)
+      ? o.expectExitCode
+      : undefined;
+  const expectContains =
+    typeof o.expectContains === 'string' && o.expectContains.length > 0
+      ? o.expectContains
+      : undefined;
+  const baselineEnvKey = cleanText(o.baselineEnvKey) ?? undefined;
+  const baselineExpectExitCode =
+    typeof o.baselineExpectExitCode === 'number' && Number.isInteger(o.baselineExpectExitCode)
+      ? o.baselineExpectExitCode
+      : undefined;
+  const baselineExpectContains =
+    typeof o.baselineExpectContains === 'string' && o.baselineExpectContains.length > 0
+      ? o.baselineExpectContains
+      : undefined;
+  return {
+    command,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(expectExitCode !== undefined ? { expectExitCode } : {}),
+    ...(expectContains !== undefined ? { expectContains } : {}),
+    ...(baselineEnvKey !== undefined ? { baselineEnvKey } : {}),
+    ...(baselineExpectExitCode !== undefined ? { baselineExpectExitCode } : {}),
+    ...(baselineExpectContains !== undefined ? { baselineExpectContains } : {}),
+  };
+}
+
+export interface VerificationRunResult {
+  exitCode: number;
+  output: string;
+}
+
+/**
+ * 纯函数：把“vuln 结果 (+ 可选 baseline 结果)”判成 verified/failed/unverified。
+ * 差分语义：vuln 命中期望（默认 exit 0），baseline 不命中期望（默认 exit 1）。
+ */
+export function evaluateVerification(
+  spec: AutoRunVerificationSpec,
+  vuln: VerificationRunResult,
+  baseline?: VerificationRunResult,
+): { state: TaskVerificationState; detail: string } {
+  const expectExit = spec.expectExitCode ?? 0;
+  const vulnExitOk = vuln.exitCode === expectExit;
+  const vulnContainsOk = spec.expectContains ? vuln.output.includes(spec.expectContains) : true;
+  let detail = `vuln exit=${vuln.exitCode}${spec.expectContains ? ` contains=${vulnContainsOk}` : ''}`;
+
+  if (!spec.baselineEnvKey) {
+    return {
+      state: vulnExitOk && vulnContainsOk ? 'verified' : 'failed',
+      detail,
+    };
+  }
+
+  if (!baseline) return { state: 'unverified', detail: `${detail}; baseline 未执行` };
+  const baselineExit = spec.baselineExpectExitCode ?? 1;
+  const baselineExitOk = baseline.exitCode === baselineExit;
+  const baselineContainsOk = spec.baselineExpectContains
+    ? baseline.output.includes(spec.baselineExpectContains)
+    : true;
+  detail += `; baseline exit=${baseline.exitCode}${spec.baselineExpectContains ? ` contains=${baselineContainsOk}` : ''}`;
+
+  const ok = vulnExitOk && vulnContainsOk && baselineExitOk && baselineContainsOk;
+  return { state: ok ? 'verified' : 'failed', detail };
 }
 
 /** 解析并校验启动表单 → AutoRunRecord(校验失败给可读错误,4xx 语义)。 */
@@ -185,6 +281,13 @@ export function validateAutoRunStart(
   }
 
   const stallPrompt = cleanStallPrompt(input.stallPrompt);
+  const verification = parseVerificationSpec(input.verification);
+  if (verification === false) {
+    return {
+      ok: false,
+      error: 'verification 格式非法（需要 { command, timeoutMs?, expectExitCode?, expectContains? }）',
+    };
+  }
   const now = (options.now ?? Date.now)();
   const record: AutoRunRecord = {
     id: options.newId ? options.newId() : `run-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
@@ -198,6 +301,7 @@ export function validateAutoRunStart(
     createdAt: new Date(now).toISOString(),
     updatedAt: new Date(now).toISOString(),
     ...(stallPrompt !== undefined ? { stallPrompt } : {}),
+    ...(verification ? { verification } : {}),
   };
   return { ok: true, record };
 }
@@ -304,6 +408,10 @@ export interface StallCheckInput {
   newValidEvents: number;
   /** 上一轮末的阶段(undefined = 尚无阶段基线,首轮不判空转)。 */
   previousPhase: ResearchPhase | undefined;
+  /** I1：本轮新增负证据数（有新增 = 在探索，不算空转）。 */
+  newNegativeEvidence?: number;
+  /** I1：本轮新增“下一轮约束”数（有新增 = 在收敛，不算空转）。 */
+  newNextConstraints?: number;
   /** 本轮末的阶段(1.2.7 分类器)。 */
   phase: ResearchPhase;
   /** 连续空转轮数(本轮判定前的值)。 */
@@ -322,8 +430,12 @@ export interface StallCheckOutput {
  * 话术并清计数(再空转再注入)。
  */
 export function evaluateStall(input: StallCheckInput, stallTurns = STALL_TURNS_DEFAULT): StallCheckOutput {
+  const newSignals =
+    input.newValidEvents +
+    (input.newNegativeEvidence ?? 0) +
+    (input.newNextConstraints ?? 0);
   const stalledTurn = input.previousPhase !== undefined
-    && input.newValidEvents === 0
+    && newSignals === 0
     && input.phase === input.previousPhase;
   const stallStreak = stalledTurn ? input.stallStreak + 1 : 0;
   return { stallStreak, stalled: stallStreak >= stallTurns };
@@ -386,6 +498,7 @@ export function parseAutoRunRecord(content: string): AutoRunRecord | null {
   const declaration = o.declaration && typeof o.declaration === 'object'
     ? (o.declaration as Record<string, unknown>)
     : undefined;
+  const verification = parseVerificationSpec(o.verification);
   return {
     id: o.id,
     name: typeof o.name === 'string' ? o.name : '',
@@ -397,6 +510,7 @@ export function parseAutoRunRecord(content: string): AutoRunRecord | null {
     loopSessionId: o.loopSessionId,
     ...(typeof o.pauseReason === 'string' ? { pauseReason: o.pauseReason } : {}),
     ...(typeof o.stallPrompt === 'string' ? { stallPrompt: o.stallPrompt } : {}),
+    ...(verification ? { verification } : {}),
     createdAt: typeof o.createdAt === 'string' ? o.createdAt : '',
     updatedAt: typeof o.updatedAt === 'string' ? o.updatedAt : '',
     ...(typeof o.workspace === 'string' ? { workspace: o.workspace } : {}),
@@ -501,6 +615,8 @@ export interface AutoRunDeps {
     loopSessionId: string;
     scenario: InteractionScenario;
     timeoutMs?: number;
+    /** I2：stop 时 abort 当前 invoke（由 AutoRunController 提供）。 */
+    signal?: AbortSignal;
     /** 1.7.1:显式环境锚(record.envKey)——headless 线不依赖工作区交互选择。 */
     envKey?: string;
     /** 1.7.5:显式工作区锚(record.workspace)——research_log 事件归属。 */
@@ -525,6 +641,11 @@ export interface AutoRunDeps {
   providerStreakExit: number;
   /** 空转 nudge 阈值(设计 §8:K=3)。 */
   stallTurns: number;
+  /** 独立验证执行器（生产由 env_exec 提供；未注入 → 不验证）。 */
+  runVerification?: (
+    spec: AutoRunVerificationSpec,
+    envKey: string,
+  ) => Promise<{ state: TaskVerificationState; detail: string }>;
 }
 
 const DEFAULT_DEP_KEYS = {
@@ -544,7 +665,9 @@ export function withAutoRunDepDefaults(partial: Partial<AutoRunDeps>): AutoRunDe
 export interface AutoRunController {
   readonly record: AutoRunRecord;
   isStopped(): boolean;
-  /** Esc 语义:终止循环(当前 invoke turn 不中断,收尾后不再起新轮)。 */
+  /** 停止信号：requestStop 时 abort，用于中断当前 invoke。 */
+  readonly signal: AbortSignal;
+  /** Esc 语义：终止循环并 abort 当前 invoke。 */
   requestStop(): void;
   /** 循环收尾(测试/关闭用)。 */
   waitUntilDone(): Promise<void>;
@@ -554,13 +677,16 @@ export interface AutoRunController {
 
 export function createAutoRunController(record: AutoRunRecord): AutoRunController {
   let stopped = false;
+  const abort = new AbortController();
   let doneResolvers: Array<() => void> = [];
   return {
     record,
+    signal: abort.signal,
     isStopped: () => stopped,
     requestStop() {
       if (stopped) return;
       stopped = true;
+      abort.abort();
     },
     waitUntilDone: () => new Promise<void>((resolve) => { doneResolvers.push(resolve); }),
     __finish: () => {
@@ -598,6 +724,17 @@ export async function runAutoRunLoop(
 ): Promise<void> {
   const startedAtMs = deps.now();
   const loopSessionId = record.loopSessionId;
+  // I1：任务状态层——目标/验收/环境写进 per-line 状态，供每轮注入与验收。
+  const initialTaskState = loadTaskState(loopSessionId);
+  if (!initialTaskState) {
+    upsertTaskState(loopSessionId, {
+      envId: record.envKey,
+      goal: record.goal,
+      criteria: record.criteria,
+    });
+  }
+  let prevNegCount = initialTaskState?.negativeEvidence.length ?? 0;
+  let prevNextCount = initialTaskState?.nextConstraints.length ?? 0;
   let turn = record.turns ?? 0;
   let lastText = '';
   let stallStreak = 0;
@@ -667,6 +804,7 @@ export async function runAutoRunLoop(
           loopSessionId,
           scenario: autoRunScenario(record.id),
           timeoutMs: deps.turnTimeoutMs,
+          signal: ctl.signal,
           envKey: record.envKey,
           workspaceAnchor: record.workspace,
           // S6：与 cron 同一条修法 —— envKey 没命中时，环境锚要按**本 run 的
@@ -709,8 +847,29 @@ export async function runAutoRunLoop(
         criteria: declaration.criteria,
         evidenceRefs: declaration.evidenceRefs,
       };
+      let verificationState = loadTaskState(loopSessionId)?.verificationState;
+      if (record.verification && deps.runVerification) {
+        try {
+          const v = await deps.runVerification(record.verification, record.envKey);
+          verificationState = v.state;
+          setTaskVerificationState(loopSessionId, v.state);
+          if (v.state !== 'verified') {
+            recordTaskNegativeEvidence(loopSessionId, { attempt: '独立验证命令', reason: v.detail });
+          }
+        } catch (err) {
+          verificationState = 'unverified';
+          recordTaskNegativeEvidence(loopSessionId, {
+            attempt: '独立验证命令',
+            reason: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
       const precheck = precheckCompletionDeclaration(
-        declaration,
+        {
+          criteria: declaration.criteria,
+          evidenceRefs: declaration.evidenceRefs,
+          ...(verificationState ? { verificationState } : {}),
+        },
         record.criteria,
         { resolveEvent: deps.resolveEvent, loadArchive: (sid) => loadArchive(sid) },
         loopSessionId,
@@ -721,6 +880,10 @@ export async function runAutoRunLoop(
       }
       pendingPrecheckNote = `上轮达成宣称未通过证据预检:${precheck.error}。继续推进。`;
       deps.log(`[auto-run] ${record.id} 达成宣称预检不过:${precheck.error}`);
+      recordTaskNegativeEvidence(loopSessionId, {
+        attempt: `declare_completion: ${declaration.statement}`.slice(0, 160),
+        reason: precheck.error,
+      });
     }
 
     // ---- 4. 空转检测(K 轮无新增有效研究记录且阶段未推进 → 注入推进话术) ----
@@ -728,8 +891,13 @@ export async function runAutoRunLoop(
     const validCount = countValidEventsSince(events, startedAtMs);
     const phase = currentResearchPhase(messages);
     const phaseBefore = prevPhase;
+    const taskStateNow = loadTaskState(loopSessionId);
+    const negCount = taskStateNow?.negativeEvidence.length ?? 0;
+    const nextCount = taskStateNow?.nextConstraints.length ?? 0;
     const stallEval = evaluateStall({
       newValidEvents: validCount - prevValidCount,
+      newNegativeEvidence: Math.max(0, negCount - prevNegCount),
+      newNextConstraints: Math.max(0, nextCount - prevNextCount),
       previousPhase: phaseBefore,
       phase,
       stallStreak,
@@ -737,10 +905,16 @@ export async function runAutoRunLoop(
     stallStreak = stallEval.stallStreak;
     prevPhase = phase;
     prevValidCount = validCount;
+    prevNegCount = negCount;
+    prevNextCount = nextCount;
     if (stallEval.stalled) {
       const stalledStreak = stallEval.stallStreak;
       stallStreak = 0; // 每次检测注入一次并清计数,再空转再注入(设计 §8)
-      const prompt = stallPromptOf(record);
+      const basePrompt = stallPromptOf(record);
+      const nudge = taskStateNow ? renderDeadEndNudge(taskStateNow) : '';
+      const prompt = basePrompt
+        ? [basePrompt, nudge].filter((s) => s.length > 0).join('\n\n')
+        : '';
       if (prompt) pendingStallNote = prompt;
       deps.log(`[auto-run] ${record.id} 空转检测(连续 ${stalledStreak} 轮)${prompt ? '→ 注入推进话术' : '(话术关闭)→ 纯继续'}`);
     }
@@ -799,6 +973,28 @@ export function buildProductionAutoRunDeps(workspace: string, overrides: Partial
     resolveEvent: (id) => getResearchEventById(id),
     broadcast: (event, data) => broadcast(event, data),
     save: (record) => { void saveAutoRunRecord(record); },
+    runVerification: async (spec, envKey) => {
+      const run = async (key: string): Promise<VerificationRunResult> => {
+        const entry = findEnvironmentEntry(listEnvironmentsWithBuiltin(loadConfig()), key);
+        if (!entry) throw new Error(`环境 ${key} 不存在`);
+        const tool = createEnvExecTool(entry);
+        const result = await tool.execute('auto-run-verify', {
+          command: spec.command,
+          ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
+        });
+        const output = result.content
+          .map((c) => (c.type === 'text' ? c.text : ''))
+          .join('\n');
+        return { exitCode: result.details?.exitCode ?? -1, output };
+      };
+      try {
+        const vuln = await run(envKey);
+        const baseline = spec.baselineEnvKey ? await run(spec.baselineEnvKey) : undefined;
+        return evaluateVerification(spec, vuln, baseline);
+      } catch (err) {
+        return { state: 'unverified', detail: err instanceof Error ? err.message : String(err) };
+      }
+    },
     now: () => Date.now(),
     log: (msg) => console.log(msg),
     ...DEFAULT_DEP_KEYS,

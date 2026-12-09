@@ -1,41 +1,60 @@
-/**
- * 2.1 — 报告下载登记表（report/artifacts.ts）unit tests。
- * 只认登记过的随机 id；TTL 与容量上限防止进程内无限增长。
- */
-import { beforeEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-import { getReportArtifact, registerReportArtifact, resetReportArtifacts } from './artifacts';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-beforeEach(() => resetReportArtifacts());
+import {
+  findLatestReportArtifactForLine,
+  registerReportArtifact,
+  resetReportArtifacts,
+} from './artifacts';
 
-describe('report artifacts', () => {
-  it('登记后可按 id 取回；id 是 12 位 hex', () => {
-    const id = registerReportArtifact({ path: '/w/output/reports/r1/report.zip', reportDir: '/w/output/reports/r1' }, 1000);
-    expect(id).toMatch(/^[a-f0-9]{12}$/);
-    expect(getReportArtifact(id, 1001)).toEqual({
-      id,
-      path: '/w/output/reports/r1/report.zip',
-      reportDir: '/w/output/reports/r1',
-      createdAt: 1000,
-    });
+let dir: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'zhishi-report-artifacts-'));
+  resetReportArtifacts();
+});
+
+afterEach(() => {
+  resetReportArtifacts();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('I3 report artifacts', () => {
+  it('按 loop 线取最近一次导出（带 artifactHash）', () => {
+    const opts = { baseDir: dir };
+    registerReportArtifact(
+      { path: '/a.zip', reportDir: '/a', artifactHash: 'a'.repeat(64), loopSessionId: 'ls-1' },
+      Date.now(),
+      opts,
+    );
+    registerReportArtifact(
+      { path: '/b.zip', reportDir: '/b', artifactHash: 'b'.repeat(64), loopSessionId: 'ls-1' },
+      Date.now(),
+      opts,
+    );
+    registerReportArtifact(
+      { path: '/c.zip', reportDir: '/c', artifactHash: 'c'.repeat(64), loopSessionId: 'ls-2' },
+      Date.now(),
+      opts,
+    );
+
+    expect(findLatestReportArtifactForLine('ls-1', Date.now(), opts)?.artifactHash).toBe('b'.repeat(64));
+    expect(findLatestReportArtifactForLine('ls-2', Date.now(), opts)?.artifactHash).toBe('c'.repeat(64));
+    expect(findLatestReportArtifactForLine('ls-3', Date.now(), opts)).toBeUndefined();
   });
 
-  it('未知 id → undefined', () => {
-    expect(getReportArtifact('aaaaaaaaaaaa', 1000)).toBeUndefined();
-  });
+  it('落盘后清空内存仍能按线取回（重启语义）', () => {
+    const opts = { baseDir: dir };
+    registerReportArtifact(
+      { path: '/a.zip', reportDir: '/a', artifactHash: 'a'.repeat(64), loopSessionId: 'ls-1' },
+      Date.now(),
+      opts,
+    );
 
-  it('TTL 24h：过期后取不到', () => {
-    const id = registerReportArtifact({ path: '/r.zip', reportDir: '/r' }, 1000);
-    expect(getReportArtifact(id, 1000 + 24 * 60 * 60 * 1000)).toBeDefined();
-    expect(getReportArtifact(id, 1000 + 24 * 60 * 60 * 1000 + 1)).toBeUndefined();
-  });
-
-  it('容量上限 20：最旧的先淘汰', () => {
-    const ids: string[] = [];
-    for (let i = 0; i < 21; i += 1) {
-      ids.push(registerReportArtifact({ path: `/r${i}.zip`, reportDir: `/r${i}` }, 1000 + i));
-    }
-    expect(getReportArtifact(ids[0]!, 2000)).toBeUndefined();
-    expect(getReportArtifact(ids[20]!, 2000)).toBeDefined();
+    resetReportArtifacts(); // 只清内存，磁盘保留
+    expect(findLatestReportArtifactForLine('ls-1', Date.now(), opts)?.artifactHash).toBe('a'.repeat(64));
   });
 });

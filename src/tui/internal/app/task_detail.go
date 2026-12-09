@@ -56,6 +56,9 @@ func taskDetailBody(d client.TaskDetail) string {
 	if len(d.Tags) > 0 {
 		fmt.Fprintf(&b, "标签：%s\n", strings.Join(d.Tags, "  "))
 	}
+	if len(d.DependsOn) > 0 {
+		fmt.Fprintf(&b, "依赖：%s\n", strings.Join(d.DependsOn, "  "))
+	}
 	if len(d.SessionIDs) > 0 {
 		fmt.Fprintf(&b, "会话线：%s\n", strings.Join(d.SessionIDs, "  "))
 	}

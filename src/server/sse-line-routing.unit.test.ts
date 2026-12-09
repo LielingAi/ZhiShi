@@ -142,4 +142,19 @@ describe('P3b SSE 按线分流', () => {
       a.client.close();
     }
   });
+
+  it('headless fan-out 仍受线权限约束（canReadLine 拒绝则不投递）', async () => {
+    __setLineLiveProbe(() => false);
+    const a = createSseClient(() => {}, { line: 'ls-a', canReadLine: (line) => line === 'ls-a' });
+    const ca = makeCollector(a.response);
+    try {
+      broadcast('chat:decision-request', { decisionId: 'd1', question: 'q', options: [], expertHits: [] }, { line: 'ls-cron' });
+      expect(await ca.waitFor((s) => s.includes('d1'), 300)).not.toContain('d1');
+
+      broadcast('chat:decision-request', { decisionId: 'd2', question: 'q', options: [], expertHits: [] }, { line: 'ls-a' });
+      expect(await ca.waitFor((s) => s.includes('d2'))).toContain('d2');
+    } finally {
+      a.client.close();
+    }
+  });
 });

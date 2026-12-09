@@ -81,7 +81,8 @@ describe('远端命令组装', () => {
     expect(buildBgPollRemote('t1')).toContain('exited');
     expect(buildBgLogRemote('t1', 0, 8192)).toContain('tail -c 8192');
     expect(buildBgLogRemote('t1', 100, 8192)).toContain('tail -c +100');
-    expect(buildBgKillRemote('t1')).toContain('kill');
+    expect(buildBgKillRemote('t1')).toContain('kill -TERM');
+    expect(buildBgKillRemote('t1')).toContain('kill -KILL');
     expect(buildBgListRemote()).toContain('*.log');
   });
 

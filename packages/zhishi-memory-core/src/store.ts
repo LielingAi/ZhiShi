@@ -21,6 +21,7 @@ import { dirname, join } from 'path';
 import { createRequire } from 'module';
 
 import { getZhiShiDataDir } from './paths.js';
+import { normalizeWorkspacePathIdentity } from './workspacePath.js';
 // 1.2.3：研究信号枚举随本包（issue #5 起原在 shared，CLI 共用），
 // u-disk 侧 shared/research-kinds.ts 只是 re-export 壳。
 import {
@@ -34,7 +35,6 @@ import {
 import type { ResearchBugClass, ResearchOutcome, ResearchTaskKind } from './research-kinds.js';
 import type { SqliteBackend, SqliteDatabase, SqliteFactory, SqliteStatement } from './sqlite.js';
 import { resolveSqliteBackend } from './sqlite.js';
-import { workspacePathsEqual } from './workspacePath.js';
 
 // ===== Types =====
 
@@ -261,6 +261,10 @@ function openDb(baseDir: string): SqliteDatabase {
   const dbPath = join(baseDir, 'memory.db');
   mkdirSync(dirname(dbPath), { recursive: true });
   const db = Database(dbPath);
+  // I2：WAL 下 NORMAL 是安全折中（应用崩溃安全；极端断电可能丢最后几条已提交事务）。
+  const syncEnv = (process.env.ZHISHI_SQLITE_SYNCHRONOUS ?? 'normal').toUpperCase();
+  const syncMode = syncEnv === 'FULL' || syncEnv === 'OFF' || syncEnv === 'NORMAL' ? syncEnv : 'NORMAL';
+  db.exec(`PRAGMA synchronous = ${syncMode}; PRAGMA temp_store = MEMORY;`);
   db.exec(`
     PRAGMA journal_mode = WAL;
     -- 跨进程并发写（两个 sidecar 同数据目录）:写者等待 5s 而不是当场
@@ -331,6 +335,8 @@ function openDb(baseDir: string): SqliteDatabase {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       ts INTEGER NOT NULL,
       workspace TEXT NOT NULL,
+      workspace_norm TEXT,
+      env_id TEXT,
       task_kind TEXT NOT NULL,
       outcome TEXT NOT NULL,
       bug_class TEXT,
@@ -373,6 +379,41 @@ function openDb(baseDir: string): SqliteDatabase {
     }
   } catch (err) {
     console.warn('[memory/store] research_events.loop_session_id migration failed (non-fatal):', err);
+  }
+  // I1锛歳esearch_events 鍔?env_id 鍒椻€斺€旀姤鍛?娉ㄥ叆鎸夌洰鏍囩幆澧冭繃婊わ紙鍚?workspace
+  // 涓嶅悓 env 鐨勪簨浠朵笉寰楁贩鍏ワ級銆傚箓绛?ALTER 鍏堜緥锛氳€佸簱璧?ALTER锛屾柊搴?CREATE 宸插惈銆?
+  try {
+    const cols = db.prepare('PRAGMA table_info(research_events)').all() as Array<{ name: string }>;
+    if (cols.length > 0 && !cols.some((c) => c.name === 'env_id')) {
+      db.exec('ALTER TABLE research_events ADD COLUMN env_id TEXT');
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_research_events_env ON research_events(env_id, ts)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_research_events_line ON research_events(loop_session_id, ts)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_research_events_workspace ON research_events(workspace, ts)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_research_events_undistilled ON research_events(distilled_at, ts)');
+
+    // I2：workspace 归一化列（与 workspacePathsEqual 同口径），把过滤下推 SQL。
+    const wsCols = db.prepare('PRAGMA table_info(research_events)').all() as Array<{ name: string }>;
+    if (wsCols.length > 0 && !wsCols.some((c) => c.name === 'workspace_norm')) {
+      db.exec('ALTER TABLE research_events ADD COLUMN workspace_norm TEXT');
+    }
+    const pending = db
+      .prepare('SELECT id, workspace FROM research_events WHERE workspace_norm IS NULL')
+      .all() as Array<{ id: number; workspace: string }>;
+    if (pending.length > 0) {
+      const update = db.prepare('UPDATE research_events SET workspace_norm = ? WHERE id = ?');
+      for (let i = 0; i < pending.length; i += 500) {
+        const chunk = pending.slice(i, i + 500);
+        db.transaction(() => {
+          for (const row of chunk) {
+            update.run(normalizeWorkspacePathIdentity(row.workspace), row.id);
+          }
+        })();
+      }
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_research_events_workspace_norm ON research_events(workspace_norm, ts)');
+  } catch (err) {
+    console.warn('[memory/store] research_events.env_id migration failed (non-fatal):', err);
   }
   // 1.8.7 P2：research_events 加 by 列（署名——团队协作下每条记录回答「谁」）。
   // 同一幂等 ALTER 先例：老库走 ALTER，新库 CREATE 已含；存量事件该列为
@@ -488,6 +529,15 @@ export function putDistilledEntry(
   baseDir: string = getZhiShiDataDir(),
   now: number = Date.now(),
 ): MemoryEntry {
+  // I2：归档旧版 + 写入新版必须在同一事务里（失败不留半更新）。
+  return openDb(baseDir).transaction(() => putDistilledEntryInner(input, baseDir, now))();
+}
+
+function putDistilledEntryInner(
+  input: PutEntryInput,
+  baseDir: string,
+  now: number,
+): MemoryEntry {
   const db = openDb(baseDir);
   // 1. 归档该 kind 现存所有条目（新版本取代旧版本，旧版进 archive 而非删除）。
   const rows = db.prepare('SELECT * FROM memories WHERE kind = ?').all(input.kind) as Row[];
@@ -526,6 +576,16 @@ export function putKeyedDistilledEntry(
   key: string,
   baseDir: string = getZhiShiDataDir(),
   now: number = Date.now(),
+): MemoryEntry {
+  // I2：归档旧版 + 写入新版 + 上限挤兑必须在同一事务里。
+  return openDb(baseDir).transaction(() => putKeyedDistilledEntryInner(input, key, baseDir, now))();
+}
+
+function putKeyedDistilledEntryInner(
+  input: PutEntryInput,
+  key: string,
+  baseDir: string,
+  now: number,
 ): MemoryEntry {
   const db = openDb(baseDir);
   // 1. 归档同 (kind, key) 现存条目（旧版进 archive 而非删除）。
@@ -608,6 +668,11 @@ export function latestKeyedDistilledEntry(
  * touch、取 salience 高值）；超 kind 上限时按有效分挤掉最低者（进 archive）。
  */
 export function putEntry(input: PutEntryInput, baseDir: string = getZhiShiDataDir(), now: number = Date.now()): MemoryEntry {
+  // I2：合并/插入 + 上限挤兑必须在同一事务里。
+  return openDb(baseDir).transaction(() => putEntryInner(input, baseDir, now))();
+}
+
+function putEntryInner(input: PutEntryInput, baseDir: string, now: number): MemoryEntry {
   const db = openDb(baseDir);
   const key = contentKey(input.content);
   let existing = db
@@ -821,11 +886,19 @@ export function searchEntries(
 ): MemoryEntry[] {
   const q = query.trim().toLowerCase();
   const limit = opts.limit ?? 10;
+  const kinds = opts.kinds;
+  if (kinds && kinds.length === 0) return [];
+  // I2：kind/时间先下推 SQL 收窄，再在 JS 侧做文本匹配与有效分排序。
+  const clauses = ['(expires_at IS NULL OR expires_at >= ?)'];
+  const params: unknown[] = [now];
+  if (kinds) {
+    clauses.push(`kind IN (${kinds.map(() => '?').join(',')})`);
+    params.push(...kinds);
+  }
   const rows = db(baseDir)
-    .prepare('SELECT * FROM memories WHERE (expires_at IS NULL OR expires_at >= ?)')
-    .all(now) as Row[];
+    .prepare(`SELECT * FROM memories WHERE ${clauses.join(' AND ')}`)
+    .all(...params) as Row[];
   let entries = rows.map(toEntry);
-  if (opts.kinds) entries = entries.filter((e) => opts.kinds!.includes(e.kind));
   if (q.length > 0) {
     entries = entries.filter(
       (e) => e.content.toLowerCase().includes(q) || (e.source ?? '').toLowerCase().includes(q),
@@ -837,6 +910,11 @@ export function searchEntries(
 /** 按 contentKey 保留 reminders——蒸馏弧的全量重写是滚动维护的权威视图：
  *  从输出里消失的提醒视为已兑现/过时，移出（进 archive，残差守恒）。 */
 export function retainReminders(keys: Set<string>, baseDir: string = getZhiShiDataDir(), now: number = Date.now()): void {
+  // I2：批量归档 + 删除必须在同一事务里。
+  openDb(baseDir).transaction(() => retainRemindersInner(keys, baseDir, now))();
+}
+
+function retainRemindersInner(keys: Set<string>, baseDir: string, now: number): void {
   const database = db(baseDir);
   const rows = database.prepare('SELECT * FROM memories WHERE kind = ?').all('reminder') as Row[];
   const evicted = rows.filter((r) => !keys.has(r.content_key));
@@ -980,6 +1058,29 @@ export function settleRecallEvent(
 }
 
 /** 错记忆史（judge / 蒸馏的上下文学习原料）：曾被判错的记忆，最新在前、按记忆去重。 */
+/** I3：清理旧 recall_events（默认已结算且超过 180 天）；返回删除行数。 */
+export function pruneRecallEvents(
+  options: {
+    olderThanMs?: number;
+    onlySettled?: boolean;
+    baseDir?: string;
+    now?: number;
+  } = {},
+): number {
+  const now = options.now ?? Date.now();
+  const olderThanMs = options.olderThanMs ?? 180 * 24 * 60 * 60 * 1000;
+  const onlySettled = options.onlySettled ?? true;
+  const database = db(options.baseDir ?? getZhiShiDataDir());
+  const cutoff = now - olderThanMs;
+  database.prepare(
+    onlySettled
+      ? 'DELETE FROM recall_events WHERE settled = 1 AND ts < ?'
+      : 'DELETE FROM recall_events WHERE ts < ?',
+  ).run(cutoff);
+  const row = database.prepare('SELECT changes() AS c').get() as { c: number };
+  return row.c;
+}
+
 export function listWrongMemories(
   limit: number = 8,
   baseDir: string = getZhiShiDataDir(),
@@ -1120,6 +1221,8 @@ export interface ResearchEvent {
   id: number;
   ts: number;
   workspace: string;
+  /** 目标环境 id（I1：报告/注入按 env 过滤；存量事件无）。 */
+  envId?: string;
   taskKind: ResearchTaskKind;
   outcome: ResearchOutcome;
   bugClass?: ResearchBugClass;
@@ -1136,6 +1239,8 @@ export interface ResearchEvent {
 
 export interface RecordResearchEventInput {
   workspace: string;
+  /** 目标环境 id（I1；由调用方从 env-session 填充）。 */
+  envId?: string;
   taskKind: ResearchTaskKind;
   outcome: ResearchOutcome;
   bugClass?: ResearchBugClass;
@@ -1151,6 +1256,7 @@ interface ResearchEventRow {
   id: number;
   ts: number;
   workspace: string;
+  env_id: string | null;
   task_kind: string;
   outcome: string;
   bug_class: string | null;
@@ -1174,6 +1280,7 @@ function toResearchEvent(r: ResearchEventRow): ResearchEvent {
     id: r.id,
     ts: r.ts,
     workspace: r.workspace,
+    ...(r.env_id != null ? { envId: r.env_id } : {}),
     taskKind: r.task_kind as ResearchTaskKind,
     outcome: r.outcome as ResearchOutcome,
     ...(r.bug_class != null ? { bugClass: r.bug_class as ResearchBugClass } : {}),
@@ -1217,9 +1324,9 @@ export function recordResearchEvent(
   }
   const database = db(baseDir);
   database.prepare(
-    'INSERT INTO research_events (ts, workspace, task_kind, outcome, bug_class, summary, trajectory_ref, expert_refs, loop_session_id, "by") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO research_events (ts, workspace, workspace_norm, env_id, task_kind, outcome, bug_class, summary, trajectory_ref, expert_refs, loop_session_id, "by") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
-    now, input.workspace, input.taskKind, input.outcome, input.bugClass ?? null,
+    now, input.workspace, normalizeWorkspacePathIdentity(input.workspace), input.envId ?? null, input.taskKind, input.outcome, input.bugClass ?? null,
     input.summary, input.trajectoryRef ?? null,
     input.expertRefs && input.expertRefs.length > 0 ? input.expertRefs.join(',') : null,
     input.loopSessionId ?? null,
@@ -1227,7 +1334,7 @@ export function recordResearchEvent(
   );
   const id = (database.prepare('SELECT last_insert_rowid() AS id').get() as { id: number }).id;
   return toResearchEvent({
-    id, ts: now, workspace: input.workspace, task_kind: input.taskKind, outcome: input.outcome,
+    id, ts: now, workspace: input.workspace, env_id: input.envId ?? null, task_kind: input.taskKind, outcome: input.outcome,
     bug_class: input.bugClass ?? null, summary: input.summary, trajectory_ref: input.trajectoryRef ?? null,
     expert_refs: input.expertRefs && input.expertRefs.length > 0 ? input.expertRefs.join(',') : null,
     loop_session_id: input.loopSessionId ?? null,
@@ -1271,17 +1378,16 @@ export function listResearchEvents(opts?: {
   if (opts?.taskKind) { clauses.push('task_kind = ?'); params.push(opts.taskKind); }
   if (opts?.outcome) { clauses.push('outcome = ?'); params.push(opts.outcome); }
   if (opts?.loopSessionId) { clauses.push('loop_session_id = ?'); params.push(opts.loopSessionId); }
+  if (opts?.workspace !== undefined) {
+    clauses.push('workspace_norm = ?');
+    params.push(normalizeWorkspacePathIdentity(opts.workspace));
+  }
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  // workspace 过滤在 JS 侧（见上），SQL 不下 LIMIT——否则又是「先截断后过滤」。
-  const sql = opts?.workspace !== undefined
-    ? `SELECT * FROM research_events ${where} ORDER BY ts DESC, id DESC`
-    : `SELECT * FROM research_events ${where} ORDER BY ts DESC, id DESC LIMIT ?`;
+  // I2：workspace 已归一化落列，过滤与 LIMIT 全部下推 SQL，不再 JS 全表过滤。
   const rows = db(opts?.baseDir ?? getZhiShiDataDir())
-    .prepare(sql)
-    .all(...(opts?.workspace !== undefined ? params : [...params, limit])) as ResearchEventRow[];
-  const events = rows.map(toResearchEvent);
-  if (opts?.workspace === undefined) return events;
-  return events.filter((e) => workspacePathsEqual(e.workspace, opts.workspace)).slice(0, limit);
+    .prepare(`SELECT * FROM research_events ${where} ORDER BY ts DESC, id DESC LIMIT ?`)
+    .all(...params, limit) as ResearchEventRow[];
+  return rows.map(toResearchEvent);
 }
 
 /** 安全蒸馏弧（D3）原料：未结算（未蒸馏）的研究事件，按时间正序——老的先蒸馏。 */
@@ -1307,8 +1413,16 @@ export function markResearchEventsDistilled(
   now: number = Date.now(),
 ): void {
   if (ids.length === 0) return;
-  const stmt = db(baseDir).prepare('UPDATE research_events SET distilled_at = ? WHERE id = ? AND distilled_at IS NULL');
-  for (const id of ids) stmt.run(now, id);
+  // I2：分批单条 UPDATE（原子 + 少循环提交；避免超 SQLite 变量上限）。
+  const database = db(baseDir);
+  const chunkSize = 500;
+  for (let i = 0; i < ids.length; i += chunkSize) {
+    const chunk = ids.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => '?').join(',');
+    database
+      .prepare(`UPDATE research_events SET distilled_at = ? WHERE id IN (${placeholders}) AND distilled_at IS NULL`)
+      .run(now, ...chunk);
+  }
 }
 
 // ===== 内部小工具 =====

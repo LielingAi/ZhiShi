@@ -18,14 +18,72 @@
  * 损坏行跳过,不炸整会话。
  */
 
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { join } from 'node:path';
 
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 
 import { getZhiShiDataDir } from './paths.js';
 import { withFileLock, writeFileAtomic } from './file-lock.js';
+
+/** I0 观测：loop-session 读写指标（可选 hook；未注册时零开销）。 */
+export type LoopSessionIoOp =
+  | 'load'
+  | 'append'
+  | 'append_system_prompt'
+  | 'truncate'
+  | 'mark_compacted'
+  | 'mark_claims_cursor'
+  | 'fork';
+
+export interface LoopSessionIoMetric {
+  op: LoopSessionIoOp;
+  id: string;
+  readBytes: number;
+  writeBytes: number;
+  durationMs: number;
+  messages: number;
+}
+
+let ioMetricsHook: ((metric: LoopSessionIoMetric) => void) | null = null;
+
+/** 注册/清除 loop-session IO 指标 hook。观测不得影响读写语义，异常一律吞掉。 */
+export function setLoopSessionIoMetricsHook(
+  hook: ((metric: LoopSessionIoMetric) => void) | null,
+): void {
+  ioMetricsHook = hook;
+}
+
+function reportLoopSessionIo(metric: LoopSessionIoMetric): void {
+  if (!ioMetricsHook) return;
+  try {
+    ioMetricsHook(metric);
+  } catch {
+    /* observability must never break persistence */
+  }
+}
+
+function utf8Bytes(text: string): number {
+  return Buffer.byteLength(text, 'utf8');
+}
+
+/** 文件是否以换行结尾；追加前用于隔开崩溃留下的半行。 */
+function fileEndsWithNewline(file: string, size: number): boolean {
+  if (size <= 0) return true;
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, 'r');
+    const buf = Buffer.alloc(1);
+    readSync(fd, buf, 0, 1, size - 1);
+    return buf[0] === 0x0a;
+  } catch {
+    return true;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
 
 // 1.7.2：截断标记自 compaction.ts 迁入（旧段级压缩已退役删除,持久化剥离
 // 仍需要认旧形态——1.5.3 及更早的 jsonl 里可能存在两类标记）。
@@ -112,6 +170,65 @@ export function loopSessionFile(id: string, dir: string): string {
   const safe = id.replace(/[^A-Za-z0-9_-]/g, '');
   const base = safe || `orphan-${Date.now().toString(36)}`;
   return join(dir, `${base}.jsonl`);
+}
+
+// ---------------------------------------------------------------------------
+// I2 append sidecar：messageCount/meta/fileSize（避免 append 锁内全量读）
+// ---------------------------------------------------------------------------
+
+const SIDECAR_VERSION = 1;
+
+interface LoopSessionSidecar {
+  version: 1;
+  messageCount: number;
+  fileSize: number;
+  meta: LoopSessionMeta | null;
+}
+
+/** `<id>.jsonl` → `<id>.meta.json`（append 索引；缺失/损坏时回退全量读）。 */
+export function loopSessionMetaFile(id: string, dir: string): string {
+  return loopSessionFile(id, dir).replace(/\.jsonl$/, '.meta.json');
+}
+
+function readLoopSessionSidecar(file: string): LoopSessionSidecar | null {
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf-8')) as Partial<LoopSessionSidecar>;
+    if (
+      parsed
+      && parsed.version === SIDECAR_VERSION
+      && typeof parsed.messageCount === 'number'
+      && Number.isInteger(parsed.messageCount)
+      && parsed.messageCount >= 0
+      && typeof parsed.fileSize === 'number'
+      && Number.isFinite(parsed.fileSize)
+    ) {
+      return {
+        version: SIDECAR_VERSION,
+        messageCount: parsed.messageCount,
+        fileSize: parsed.fileSize,
+        meta: parsed.meta && typeof parsed.meta === 'object' ? parsed.meta as LoopSessionMeta : null,
+      };
+    }
+  } catch {
+    /* missing/corrupt sidecar → fallback */
+  }
+  return null;
+}
+
+function writeLoopSessionSidecar(file: string, data: LoopSessionSidecar): void {
+  try {
+    writeFileAtomic(file, `${JSON.stringify(data)}\n`);
+  } catch {
+    /* 索引是加速层：写失败不影响主文件，下次回退全量读 */
+  }
+}
+
+function fileSizeOf(file: string): number {
+  try {
+    return statSync(file).size;
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -266,15 +383,28 @@ function storeDir(options?: LoopSessionStoreOptions): string {
  *  1.5.3:读侧同样剥截断标记——旧会话盘上带着事故期烤进去的标记
  *  (含模型复现到正文中间的),不剥会在下次注入时继续喂雪崩语料。 */
 export function loadLoopSession(id: string, options?: LoopSessionStoreOptions): LoopSession {
+  const started = performance.now();
   const file = loopSessionFile(id, storeDir(options));
-  if (!existsSync(file)) return { messages: [], meta: null, systemPrompts: [] };
+  if (!existsSync(file)) {
+    reportLoopSessionIo({ op: 'load', id, readBytes: 0, writeBytes: 0, durationMs: performance.now() - started, messages: 0 });
+    return { messages: [], meta: null, systemPrompts: [] };
+  }
   let content: string;
   try {
     content = readFileSync(file, 'utf-8');
   } catch {
+    reportLoopSessionIo({ op: 'load', id, readBytes: 0, writeBytes: 0, durationMs: performance.now() - started, messages: 0 });
     return { messages: [], meta: null, systemPrompts: [] };
   }
   const parsed = parseLoopSession(content);
+  reportLoopSessionIo({
+    op: 'load',
+    id,
+    readBytes: utf8Bytes(content),
+    writeBytes: 0,
+    durationMs: performance.now() - started,
+    messages: parsed.messages.length,
+  });
   return { messages: parsed.messages.map(stripTruncationMarkers), meta: parsed.meta, systemPrompts: parsed.systemPrompts };
 }
 
@@ -291,9 +421,19 @@ export async function appendLoopMessages(
   const dir = storeDir(options);
   mkdirSync(dir, { recursive: true });
   const file = loopSessionFile(id, dir);
+  const started = performance.now();
 
   await withFileLock({ lockPath: `${file}.lock` }, async () => {
-    const existing = loadLoopSession(id, options);
+    const sidecarFile = loopSessionMetaFile(id, dir);
+    const size = fileSizeOf(file);
+    const sidecar = readLoopSessionSidecar(sidecarFile);
+    const indexValid = !!sidecar && sidecar.fileSize === size;
+    const existing = indexValid
+      ? { meta: sidecar.meta, messageCount: sidecar.messageCount }
+      : (() => {
+          const loaded = loadLoopSession(id, options);
+          return { meta: loaded.meta, messageCount: loaded.messages.length };
+        })();
     const now = new Date().toISOString();
     const nextMeta: LoopSessionMeta = {
       model: meta?.model ?? existing.meta?.model,
@@ -303,9 +443,33 @@ export async function appendLoopMessages(
       compactedAt: meta?.compactedAt ?? existing.meta?.compactedAt,
       tokenCalibration: meta?.tokenCalibration ?? existing.meta?.tokenCalibration,
     };
-    const merged = [...existing.messages, ...normalizeMessagesForPersist(messages)];
-    // 系统提示记录随读-改-写全程保留(本函数只加消息,不动记录)。
-    writeFileAtomic(file, serializeLoopSession(nextMeta, merged, existing.systemPrompts));
+    const appended = normalizeMessagesForPersist(messages);
+    const mergedCount = existing.messageCount + appended.length;
+    const existed = size > 0;
+    const metaLine = JSON.stringify({ kind: META_KIND, ...nextMeta });
+    const messageLines = appended.map((m) => JSON.stringify(m));
+    const separator = existed && !fileEndsWithNewline(file, size) ? '\n' : '';
+    // 绯荤粺鎻愮ず璁板綍闅忚-鏀?鍐欏叏绋嬩繚鐣?鏈嚱鏁板彧鍔犳秷鎭?涓嶅姩璁板綍)銆?
+    // I2：append-only。已有文件把新消息追加到尾部，再追加一条 meta（读侧 last-wins）；
+    // 新文件 meta 首行。压缩/系统提示/truncate 仍走全量重写。
+    const chunk = separator + (existed
+      ? [...messageLines, metaLine]
+      : [metaLine, ...messageLines]).join('\n') + '\n';
+    appendFileSync(file, chunk, 'utf-8');
+    writeLoopSessionSidecar(sidecarFile, {
+      version: SIDECAR_VERSION,
+      messageCount: mergedCount,
+      fileSize: size + utf8Bytes(chunk),
+      meta: nextMeta,
+    });
+    reportLoopSessionIo({
+      op: 'append',
+      id,
+      readBytes: 0,
+      writeBytes: utf8Bytes(chunk),
+      durationMs: performance.now() - started,
+      messages: mergedCount,
+    });
   });
 }
 
@@ -326,6 +490,7 @@ export async function appendLoopSystemPrompt(
   const dir = storeDir(options);
   mkdirSync(dir, { recursive: true });
   const file = loopSessionFile(id, dir);
+  const started = performance.now();
 
   return withFileLock({ lockPath: `${file}.lock` }, async () => {
     const existing = loadLoopSession(id, options);
@@ -348,7 +513,22 @@ export async function appendLoopSystemPrompt(
       at: now,
       pos: options?.pos ?? existing.messages.length,
     };
-    writeFileAtomic(file, serializeLoopSession(nextMeta, existing.messages, [...existing.systemPrompts, record]));
+    const serialized = serializeLoopSession(nextMeta, existing.messages, [...existing.systemPrompts, record]);
+    writeFileAtomic(file, serialized);
+    writeLoopSessionSidecar(loopSessionMetaFile(id, dir), {
+      version: SIDECAR_VERSION,
+      messageCount: existing.messages.length,
+      fileSize: utf8Bytes(serialized),
+      meta: nextMeta,
+    });
+    reportLoopSessionIo({
+      op: 'append_system_prompt',
+      id,
+      readBytes: 0,
+      writeBytes: utf8Bytes(serialized),
+      durationMs: performance.now() - started,
+      messages: existing.messages.length,
+    });
     return true;
   });
 }
@@ -368,6 +548,7 @@ export async function forkLoopSession(
   const srcFile = loopSessionFile(srcId, dir);
   const newId = newLoopSessionId();
   const dstFile = loopSessionFile(newId, dir);
+  const started = performance.now();
 
   await withFileLock({ lockPath: `${srcFile}.lock` }, async () => {
     const existing = loadLoopSession(srcId, options);
@@ -384,7 +565,22 @@ export async function forkLoopSession(
     // 系统提示记录:截点前的随副本保留(pos ≤ keepCount 的记录排在保留
     // 消息区间内;截点后的属于被裁掉的轮次,不带进分叉)。
     const keptRecords = existing.systemPrompts.filter((r) => r.pos <= kept.length);
-    writeFileAtomic(dstFile, serializeLoopSession(meta, kept, keptRecords));
+    const serialized = serializeLoopSession(meta, kept, keptRecords);
+    writeFileAtomic(dstFile, serialized);
+    writeLoopSessionSidecar(loopSessionMetaFile(newId, dir), {
+      version: SIDECAR_VERSION,
+      messageCount: kept.length,
+      fileSize: utf8Bytes(serialized),
+      meta,
+    });
+    reportLoopSessionIo({
+      op: 'fork',
+      id: srcId,
+      readBytes: 0,
+      writeBytes: utf8Bytes(serialized),
+      durationMs: performance.now() - started,
+      messages: kept.length,
+    });
   });
   return newId;
 }
@@ -402,6 +598,7 @@ export async function truncateLoopSession(
   const dir = storeDir(options);
   const file = loopSessionFile(id, dir);
   if (!existsSync(file)) return;
+  const started = performance.now();
 
   await withFileLock({ lockPath: `${file}.lock` }, async () => {
     const existing = loadLoopSession(id, options);
@@ -416,7 +613,22 @@ export async function truncateLoopSession(
     };
     const kept = existing.messages.slice(0, Math.max(0, keepCount));
     const keptRecords = existing.systemPrompts.filter((r) => r.pos <= kept.length);
-    writeFileAtomic(file, serializeLoopSession(nextMeta, kept, keptRecords));
+    const serialized = serializeLoopSession(nextMeta, kept, keptRecords);
+    writeFileAtomic(file, serialized);
+    writeLoopSessionSidecar(loopSessionMetaFile(id, dir), {
+      version: SIDECAR_VERSION,
+      messageCount: kept.length,
+      fileSize: utf8Bytes(serialized),
+      meta: nextMeta,
+    });
+    reportLoopSessionIo({
+      op: 'truncate',
+      id,
+      readBytes: 0,
+      writeBytes: utf8Bytes(serialized),
+      durationMs: performance.now() - started,
+      messages: kept.length,
+    });
   });
 }
 
@@ -431,6 +643,7 @@ export async function markLoopSessionCompacted(
   const dir = storeDir(options);
   const file = loopSessionFile(id, dir);
   if (!existsSync(file)) return;
+  const started = performance.now();
 
   await withFileLock({ lockPath: `${file}.lock` }, async () => {
     const existing = loadLoopSession(id, options);
@@ -444,7 +657,22 @@ export async function markLoopSessionCompacted(
       tokenCalibration: existing.meta?.tokenCalibration,
       claimsCursor: existing.meta?.claimsCursor,
     };
-    writeFileAtomic(file, serializeLoopSession(nextMeta, existing.messages, existing.systemPrompts));
+    const serialized = serializeLoopSession(nextMeta, existing.messages, existing.systemPrompts);
+    writeFileAtomic(file, serialized);
+    writeLoopSessionSidecar(loopSessionMetaFile(id, dir), {
+      version: SIDECAR_VERSION,
+      messageCount: existing.messages.length,
+      fileSize: utf8Bytes(serialized),
+      meta: nextMeta,
+    });
+    reportLoopSessionIo({
+      op: 'mark_compacted',
+      id,
+      readBytes: 0,
+      writeBytes: utf8Bytes(serialized),
+      durationMs: performance.now() - started,
+      messages: existing.messages.length,
+    });
   });
 }
 
@@ -473,6 +701,13 @@ export async function markLoopSessionClaimsCursor(
       tokenCalibration: existing.meta?.tokenCalibration,
       claimsCursor: Math.max(existing.meta?.claimsCursor ?? 0, cursor),
     };
-    writeFileAtomic(file, serializeLoopSession(nextMeta, existing.messages, existing.systemPrompts));
+    const serialized = serializeLoopSession(nextMeta, existing.messages, existing.systemPrompts);
+    writeFileAtomic(file, serialized);
+    writeLoopSessionSidecar(loopSessionMetaFile(id, dir), {
+      version: SIDECAR_VERSION,
+      messageCount: existing.messages.length,
+      fileSize: utf8Bytes(serialized),
+      meta: nextMeta,
+    });
   });
 }

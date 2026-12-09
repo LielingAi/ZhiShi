@@ -134,6 +134,27 @@ export function openExpertStore(baseDir: string): ExpertDb {
       updated_at INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+    -- I3：专家条目版本历史（update/rollback 前先快照；回滚可再撤销）。
+    CREATE TABLE IF NOT EXISTS expert_entry_history (
+      history_id INTEGER PRIMARY KEY,
+      entry_id INTEGER NOT NULL,
+      snapshot TEXT NOT NULL,
+      replaced_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_expert_history_entry
+      ON expert_entry_history(entry_id, history_id DESC);
+    -- I3：专家条目的验证台账（按任务记 pass/fail；启用门前置）。
+    CREATE TABLE IF NOT EXISTS expert_validations (
+      id INTEGER PRIMARY KEY,
+      entry_id INTEGER NOT NULL,
+      task_id TEXT NOT NULL,
+      result TEXT NOT NULL,
+      note TEXT,
+      by TEXT,
+      at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_expert_validations_entry
+      ON expert_validations(entry_id, id DESC);
   `);
   const expertDb: ExpertDb = { raw: db, dbPath };
   dbCache.set(baseDir, expertDb);
@@ -250,6 +271,23 @@ export function getEntryById(db: ExpertDb, id: number): ExpertEntry | null {
 export type ExpertEntryPatch = Partial<Omit<ValidatedExpertEntry, 'provenance'>> & { contentHash?: string };
 
 /** 更新条目可变字段；条目不存在返回 null。contentHash 由调用方按新内容重算。 */
+/** 每个条目保留的版本历史上限（I3：防止每次 update/rollback 无限增长）。 */
+const EXPERT_HISTORY_KEEP = 50;
+
+function trimEntryHistory(
+  db: ExpertDb,
+  entryId: number,
+  keep: number = EXPERT_HISTORY_KEEP,
+): void {
+  db.raw.prepare(
+    `DELETE FROM expert_entry_history
+     WHERE entry_id = ? AND history_id NOT IN (
+       SELECT history_id FROM expert_entry_history
+       WHERE entry_id = ? ORDER BY history_id DESC LIMIT ?
+     )`,
+  ).run(entryId, entryId, keep);
+}
+
 export function updateEntry(
   db: ExpertDb,
   id: number,
@@ -258,6 +296,11 @@ export function updateEntry(
 ): ExpertEntry | null {
   const existing = getEntryById(db, id);
   if (!existing) return null;
+  // I3：覆盖前先快照（回滚依据）。
+  db.raw.prepare(
+    'INSERT INTO expert_entry_history (entry_id, snapshot, replaced_at) VALUES (?, ?, ?)',
+  ).run(id, JSON.stringify(existing), now);
+  trimEntryHistory(db, id);
   const next = {
     domain: patch.domain ?? existing.domain,
     kind: patch.kind ?? existing.kind,
@@ -281,6 +324,208 @@ export function updateEntry(
     next.reviewer, next.sourceEventId, next.tags, next.contentHash, next.enabled ? 1 : 0, now, id,
   );
   return getEntryById(db, id);
+}
+
+export interface ExpertEntryHistoryItem {
+  historyId: number;
+  replacedAt: number;
+  snapshot: ExpertEntry;
+}
+
+/** I3：条目版本历史（新→旧）。 */
+export function listEntryHistory(
+  db: ExpertDb,
+  entryId: number,
+  limit: number = 20,
+): ExpertEntryHistoryItem[] {
+  const rows = db.raw
+    .prepare(
+      'SELECT history_id, snapshot, replaced_at FROM expert_entry_history WHERE entry_id = ? ORDER BY history_id DESC LIMIT ?',
+    )
+    .all(entryId, Math.min(Math.max(limit, 1), 200)) as Array<{
+      history_id: number;
+      snapshot: string;
+      replaced_at: number;
+    }>;
+  return rows.flatMap((r) => {
+    try {
+      return [{
+        historyId: r.history_id,
+        replacedAt: r.replaced_at,
+        snapshot: JSON.parse(r.snapshot) as ExpertEntry,
+      }];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
+ * I3：回滚到指定/最近历史快照。回滚前把当前版本也写入历史（回滚可再撤销）。
+ * 条目不存在或历史缺失返回 null；provenance/id 不变。
+ */
+export function rollbackEntry(
+  db: ExpertDb,
+  entryId: number,
+  historyId?: number,
+  now: number = Date.now(),
+): ExpertEntry | null {
+  const current = getEntryById(db, entryId);
+  if (!current) return null;
+  const row = historyId !== undefined
+    ? db.raw
+        .prepare('SELECT snapshot FROM expert_entry_history WHERE entry_id = ? AND history_id = ?')
+        .get(entryId, historyId) as { snapshot: string } | undefined
+    : db.raw
+        .prepare('SELECT snapshot FROM expert_entry_history WHERE entry_id = ? ORDER BY history_id DESC LIMIT 1')
+        .get(entryId) as { snapshot: string } | undefined;
+  if (!row) return null;
+  let target: ExpertEntry;
+  try {
+    target = JSON.parse(row.snapshot) as ExpertEntry;
+  } catch {
+    return null;
+  }
+  db.raw.prepare(
+    'INSERT INTO expert_entry_history (entry_id, snapshot, replaced_at) VALUES (?, ?, ?)',
+  ).run(entryId, JSON.stringify(current), now);
+  trimEntryHistory(db, entryId);
+  db.raw.prepare(`
+    UPDATE expert_entries SET
+      domain = ?, kind = ?, title = ?, applicability = ?, content = ?, criteria = ?,
+      reviewer = ?, source_event_id = ?, tags = ?, content_hash = ?, enabled = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+    target.domain,
+    target.kind,
+    target.title,
+    target.applicability,
+    target.content,
+    target.criteria,
+    target.reviewer,
+    target.sourceEventId,
+    target.tags,
+    target.contentHash,
+    target.enabled ? 1 : 0,
+    now,
+    entryId,
+  );
+  return getEntryById(db, entryId);
+}
+
+export type ExpertValidationResult = 'pass' | 'fail';
+
+export interface ExpertValidation {
+  id: number;
+  entryId: number;
+  taskId: string;
+  result: ExpertValidationResult;
+  note: string | null;
+  by: string | null;
+  at: number;
+}
+
+export interface ExpertValidationSummary {
+  total: number;
+  passed: number;
+  failed: number;
+  lastAt: number | null;
+}
+
+interface ValidationRow {
+  id: number;
+  entry_id: number;
+  task_id: string;
+  result: string;
+  note: string | null;
+  by: string | null;
+  at: number;
+}
+
+function toValidation(r: ValidationRow): ExpertValidation {
+  return {
+    id: r.id,
+    entryId: r.entry_id,
+    taskId: r.task_id,
+    result: r.result === 'pass' ? 'pass' : 'fail',
+    note: r.note,
+    by: r.by,
+    at: r.at,
+  };
+}
+
+/** I3：记录一次验证结果（操作员/CI 在任务集上跑完逐条登记）。 */
+export function recordExpertValidation(
+  db: ExpertDb,
+  input: {
+    entryId: number;
+    taskId: string;
+    result: ExpertValidationResult;
+    note?: string;
+    by?: string;
+  },
+  now: number = Date.now(),
+): ExpertValidation {
+  if (!getEntryById(db, input.entryId)) {
+    throw new Error(`expert: 条目 #${input.entryId} 不存在`);
+  }
+  db.raw.prepare(
+    `INSERT INTO expert_validations (entry_id, task_id, result, note, by, at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(
+    input.entryId,
+    input.taskId,
+    input.result,
+    input.note ?? null,
+    input.by ?? null,
+    now,
+  );
+  const id = (db.raw.prepare('SELECT last_insert_rowid() AS id').get() as { id: number }).id;
+  const row = db.raw.prepare('SELECT * FROM expert_validations WHERE id = ?').get(id) as ValidationRow;
+  return toValidation(row);
+}
+
+export function listExpertValidations(
+  db: ExpertDb,
+  entryId: number,
+  limit: number = 50,
+): ExpertValidation[] {
+  const rows = db.raw
+    .prepare('SELECT * FROM expert_validations WHERE entry_id = ? ORDER BY id DESC LIMIT ?')
+    .all(entryId, Math.min(Math.max(limit, 1), 200)) as ValidationRow[];
+  return rows.map(toValidation);
+}
+
+export function expertValidationSummary(db: ExpertDb, entryId: number): ExpertValidationSummary {
+  // 每个任务只取最新一次结果：失败后修复重跑通过，应视为通过。
+  const row = db.raw
+    .prepare(
+      `SELECT COUNT(*) AS total,
+              SUM(CASE WHEN result = 'pass' THEN 1 ELSE 0 END) AS passed,
+              SUM(CASE WHEN result = 'fail' THEN 1 ELSE 0 END) AS failed,
+              MAX(at) AS last_at
+       FROM (
+         SELECT v.task_id, v.result, v.at
+         FROM expert_validations v
+         WHERE v.entry_id = ?
+           AND v.id = (
+             SELECT MAX(x.id) FROM expert_validations x
+             WHERE x.entry_id = v.entry_id AND x.task_id = v.task_id
+           )
+       )`,
+    )
+    .get(entryId) as { total: number; passed: number | null; failed: number | null; last_at: number | null };
+  return {
+    total: row.total,
+    passed: row.passed ?? 0,
+    failed: row.failed ?? 0,
+    lastAt: row.last_at,
+  };
+}
+
+/** I3：启用门——至少一条验证且没有失败。 */
+export function isExpertValidationPassing(summary: ExpertValidationSummary): boolean {
+  return summary.total > 0 && summary.failed === 0;
 }
 
 export interface ListEntriesFilter {

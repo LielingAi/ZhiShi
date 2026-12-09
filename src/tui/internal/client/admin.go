@@ -121,6 +121,7 @@ type TaskInfo struct {
 	Status       string   `json:"status"`
 	Executor     string   `json:"executor"`
 	Tags         []string `json:"tags"`
+	DependsOn    []string `json:"dependsOn"`
 	CreatedAt    int64    `json:"createdAt"`
 	UpdatedAt    int64    `json:"updatedAt"`
 	LastExecuted int64    `json:"lastExecutedAt"`
@@ -836,6 +837,7 @@ type TaskDetail struct {
 	PermissionMode string                 `json:"permissionMode"`
 	CronExpression string                 `json:"cronExpression"`
 	Tags           []string               `json:"tags"`
+	DependsOn      []string               `json:"dependsOn"`
 	SessionIDs     []string               `json:"sessionIds"`
 	CreatedAt      int64                  `json:"createdAt"`
 	UpdatedAt      int64                  `json:"updatedAt"`

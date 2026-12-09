@@ -16,6 +16,7 @@
  * deps，单测全假；真实接线在 admin-api.ts::handleReportExport。
  */
 
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 
 import type { EnvironmentEntry } from '../../shared/config-types';
@@ -23,6 +24,7 @@ import type { ArchiveSnapshot } from '../loop/archive';
 import type { EnvExec } from '../loop/env-exec';
 import type { LoopTranscript } from '../loop/transcript';
 import type { ResearchEvent } from '../memory/store';
+import { loadTaskState as loadTaskStateFromStore, type TaskState } from '../loop/task-state';
 import { recoverEvidenceBatch } from './evidence';
 import { renderFindingDocs, renderReportIndex } from './findings';
 import { buildNarrationPrompt, NARRATION_SYSTEM_PROMPT, parseNarratedSections } from './narrate';
@@ -50,6 +52,19 @@ export interface NarrationOutcome {
   error?: string;
 }
 
+/**
+ * I3：报告文档哈希（不含 meta.json / report.zip）。
+ * 按文件路径排序后对 `path\0content\0` 取 SHA-256；验收可绑定该哈希。
+ */
+export function computeReportArtifactHash(files: Record<string, string>): string {
+  const hash = createHash('sha256');
+  for (const key of Object.keys(files).sort()) {
+    if (key === 'meta.json') continue;
+    hash.update(`${key}\0${files[key]}\0`, 'utf8');
+  }
+  return hash.digest('hex');
+}
+
 export interface ExportReportDeps {
   /** workspace 的研究事件（调用方负责按 workspace 过滤；任意序）。 */
   listWorkspaceEvents(workspace: string): ResearchEvent[];
@@ -61,6 +76,8 @@ export interface ExportReportDeps {
    * 报告零变化——向后兼容）。读侧容错：IO 失败按 undefined 降级。
    */
   loadArchive?: (loopSessionId: string) => ArchiveSnapshot | undefined;
+  /** I1：按线加载任务状态（目标/验证/下一步/负证据）；缺省走全局 task-state store。 */
+  loadTaskState?: (loopSessionId: string) => TaskState | null;
   /** 一次边界批准（host-write）；objects 已列全，拒绝/超时 → false。 */
   requestApproval(objects: string[]): Promise<boolean>;
   /** 一次性叙述 loop（无工具、独立 session）；不可用/失败 → { error }。 */
@@ -92,6 +109,10 @@ export interface ExportReportInput {
 
 export interface ExportReportData {
   reportDir: string;
+  /** I3：报告文档哈希（meta.json 同值；可用于任务验收绑定）。 */
+  artifactHash: string;
+  /** I3：导出对应的 loop 线（任务验收自动关联用；无映射时 undefined）。 */
+  loopSessionId?: string;
   /** 成功回收到 evidence/ 的文件数（去重后）。 */
   evidenceCount: number;
   /** 2.1：档案结论（C#n）转成的单漏洞文件数。 */
@@ -121,11 +142,21 @@ export async function exportReport(
   const now = deps.now ?? Date.now;
 
   // ---- 1. 组装 ---------------------------------------------------------
-  const events = deps.listWorkspaceEvents(input.workspace);
-  if (events.length === 0) return { success: false, error: NO_RECORDS_ERROR };
+  const allEvents = deps.listWorkspaceEvents(input.workspace);
+  if (allEvents.length === 0) return { success: false, error: NO_RECORDS_ERROR };
 
   const loopSessionId = deps.findLoopSessionId(input.workspace);
+  // 报告是“当前研究线”的成果：只收本线事件。历史/存量事件没有
+  // loopSessionId（claim 治理产物等），按兼容语义保留。
+  const events = loopSessionId
+    ? allEvents.filter((e) => !e.loopSessionId || e.loopSessionId === loopSessionId)
+    : allEvents;
+  if (events.length === 0) return { success: false, error: NO_RECORDS_ERROR };
+
   const transcript = loopSessionId ? deps.loadTranscript(loopSessionId) : null;
+  const taskState = loopSessionId
+    ? (deps.loadTaskState ? deps.loadTaskState(loopSessionId) : loadTaskStateFromStore(loopSessionId))
+    : null;
   if (!transcript || transcript.entries.length === 0) {
     return { success: false, error: NO_RECORDS_ERROR };
   }
@@ -148,6 +179,7 @@ export async function exportReport(
     now: now(),
     ...(deps.lookupExpertEntry ? { lookupExpertEntry: deps.lookupExpertEntry } : {}),
     ...(archive && archive.entities.length > 0 ? { archive } : {}),
+    ...(taskState ? { taskState } : {}),
   });
   skeleton = truncateSkeleton(skeleton);
 
@@ -219,11 +251,21 @@ export async function exportReport(
     headerNotes,
   });
 
+  const docFiles: Record<string, string> = {
+    'index.md': indexMarkdown,
+    'report.md': markdown,
+  };
+  for (const doc of findingDocs) {
+    docFiles[doc.filename] = doc.markdown;
+  }
+  const artifactHash = computeReportArtifactHash(docFiles);
+
   const meta = {
     generatedAt: new Date(skeleton.generatedAt).toISOString(),
     workspace: input.workspace,
     envId: input.env.envId,
     model: deps.modelId,
+    artifactHash,
     eventIds: skeleton.eventIds,
     findings: {
       count: findingDocs.length,
@@ -248,13 +290,9 @@ export async function exportReport(
   };
 
   const files: Record<string, string> = {
-    'index.md': indexMarkdown,
-    'report.md': markdown,
+    ...docFiles,
     'meta.json': `${JSON.stringify(meta, null, 2)}\n`,
   };
-  for (const doc of findingDocs) {
-    files[doc.filename] = doc.markdown;
-  }
 
   deps.writeOutputs(reportDir, files);
   let archivePath: string | undefined;
@@ -267,10 +305,22 @@ export async function exportReport(
     success: true,
     data: {
       reportDir,
+      artifactHash,
+      ...(loopSessionId ? { loopSessionId } : {}),
       evidenceCount,
       findingCount: findingDocs.length,
       ...(archivePath ? { archivePath } : {}),
-      degraded,
+    ...(skeleton.taskState
+      ? {
+          taskState: {
+            goal: skeleton.taskState.goal ?? null,
+            verificationState: skeleton.taskState.verificationState ?? null,
+            nextConstraints: skeleton.taskState.nextConstraints,
+            negativeEvidence: skeleton.taskState.negativeEvidence,
+          },
+        }
+      : {}),
+    degraded,
     },
   };
 }

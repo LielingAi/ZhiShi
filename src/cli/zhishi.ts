@@ -201,6 +201,8 @@ Examples:
       --taskMdContent "Review this PR and file findings in progress.md" \\
       --model claude-sonnet-4-6
     # Per-task model override — omit to inherit the agent workspace default.
+    # --dependsOn <taskId,taskId>：前置任务全部 done 后调度器才放行；
+    #   依赖缺失/自依赖/成环会在创建或更新时直接拒绝。
   zhishi task create-from-alignment <alignmentSessionId> --name "新任务"
     # Backend auto-inherits workspaceId / workspacePath / sourceThoughtId
     # from the alignment session's metadata (set when 「AI 讨论」 launched).
@@ -246,10 +248,14 @@ zhishi term open --cwd /path/to/proj --rows 40 --cols 120 [--cmd "<命令>"] [--
   zhishi term close <terminalId>
 zhishi auto-run start [--name <任务名>] --goal "目标" --env-key <已登记环境> \
       --criteria "验收条件1" --criteria "验收条件2" \
-      --budget-kind turns --budget-limit 30 [--stall-prompt "…|off"] [--workspace <路径>]
+      --budget-kind turns --budget-limit 30 [--stall-prompt "…|off"] [--workspace <路径>] \
+      [--verify-cmd "命令" [--verify-exit 0] [--verify-contains "…"] [--verify-timeout-ms 120000]] \
+      [--verify-baseline-env <已登记环境> [--verify-baseline-exit 1]]
     # 无人值守研究循环:每轮自动继续;任一验收条件达成(declare 附证据,系统预检)
     # → completed;预算耗尽/超时 → stopped;provider 连击 5 次 → exited。
     # --stall-prompt 空转推进话术(缺省=内置通用话术;off=关闭,纯继续)。
+    # --verify-cmd 独立验证(harness 在环境内执行;模型不可改);给 --verify-baseline-env
+    #   即为差分验证:vuln 命中默认 exit 0、baseline 命中默认 exit 1 才算 verified。
   zhishi auto-run list [--workspace <路径>]     # run 记录（含预算消耗进度）
   zhishi auto-run show <id>                     # 单条 run 详情（goal/criteria/budget/declaration）
   zhishi auto-run watch <id>                    # 实时观察 run 状态（轮询，终态自动退出）
@@ -761,6 +767,11 @@ if (!result.success) {
       if (typeof r.stallPrompt === 'string' && r.stallPrompt) {
         console.log(`stall:    ${r.stallPrompt === 'off' ? '关闭' : r.stallPrompt}`);
       }
+      const verification = r.verification as { command?: string; expectExitCode?: number; baselineEnvKey?: string } | undefined;
+      if (verification?.command) {
+        const baseline = verification.baselineEnvKey ? `; baseline env=${verification.baselineEnvKey}` : '';
+        console.log(`verify:   ${verification.command}${baseline}`);
+      }
       const decl = (r.declaration ?? {}) as { statement?: string; criteria?: string[]; evidenceRefs?: Array<number | string> };
       if (decl.statement) {
         console.log(`declaration: ${decl.statement}`);
@@ -1176,10 +1187,11 @@ function printTaskList(tasks: Array<Record<string, unknown>>): void {
     const mode = String(t.executionMode ?? 'once');
     const origin = String(t.dispatchOrigin ?? 'direct');
     console.log(`  ${t.id}  [${status}]  ${t.name}`);
+    const deps = Array.isArray(t.dependsOn) ? (t.dependsOn as string[]) : [];
     console.log(
       `     mode=${mode}  origin=${origin}  workspace=${t.workspaceId}  sessions=${
         Array.isArray(t.sessionIds) ? (t.sessionIds as string[]).length : 0
-      }`,
+      }${deps.length > 0 ? `  deps=${deps.join(',')}` : ''}`,
     );
   }
 }
@@ -1205,6 +1217,9 @@ function printTaskDetail(task: Record<string, unknown>): void {
   if (task.runtime) console.log(`  Runtime:        ${task.runtime}`);
   if (task.model) console.log(`  Model override: ${task.model}`);
   if (task.permissionMode) console.log(`  Permission:     ${task.permissionMode}`);
+  if (Array.isArray(task.dependsOn) && (task.dependsOn as string[]).length > 0) {
+    console.log(`  Depends on:     ${(task.dependsOn as string[]).join(', ')}`);
+  }
   if (Array.isArray(task.tags) && (task.tags as string[]).length > 0) {
     console.log(`  Tags:           ${(task.tags as string[]).join(', ')}`);
   }
@@ -1415,6 +1430,92 @@ async function runExpertCommand(
     const res = await callApi('expert/show', { id });
     return printExpertApiResult(res, jsonMode, (data) => {
       printExpertEntryFull((data.entry ?? {}) as Record<string, unknown>);
+    });
+  }
+  if (action === 'history') {
+    const id = parseExpertIdArg(rest[0], 'usage: zhishi expert history <id>');
+    if (id === null) return { success: false, error: 'usage' };
+    const res = await callApi('expert/history', { id, limit: flags.limit });
+    return printExpertApiResult(res, jsonMode, (data) => {
+      const history = (Array.isArray(data.history) ? data.history : []) as Array<Record<string, unknown>>;
+      if (history.length === 0) {
+        console.log('（无历史版本）');
+        return;
+      }
+      for (const h of history) {
+        const snap = (h.snapshot ?? {}) as Record<string, unknown>;
+        const at = typeof h.replacedAt === 'number' ? new Date(h.replacedAt).toISOString() : '?';
+        console.log(`#${String(h.historyId)}  ${at}  ${String(snap.title ?? '')}  hash=${String(snap.contentHash ?? '')}`);
+      }
+    });
+  }
+  if (action === 'rollback') {
+    const id = parseExpertIdArg(rest[0], 'usage: zhishi expert rollback <id> [--historyId N]');
+    if (id === null) return { success: false, error: 'usage' };
+    const historyId = flags.historyId !== undefined ? Number(flags.historyId) : undefined;
+    if (historyId !== undefined && (!Number.isInteger(historyId) || historyId <= 0)) {
+      return expertFail('--historyId 必须是正整数');
+    }
+    const res = await callApi('expert/rollback', {
+      id,
+      ...(historyId !== undefined ? { historyId } : {}),
+    });
+    return printExpertApiResult(res, jsonMode, (data) => {
+      printExpertEntryFull((data.entry ?? {}) as Record<string, unknown>);
+    });
+  }
+  if (action === 'validate') {
+    const id = parseExpertIdArg(rest[0], 'usage: zhishi expert validate <id> --task <taskId> --result pass|fail');
+    if (id === null) return { success: false, error: 'usage' };
+    const taskId = typeof flags.task === 'string' ? flags.task.trim() : '';
+    const result = flags.result === 'pass' || flags.result === 'fail' ? flags.result : undefined;
+    if (!taskId || !result) {
+      return expertFail('usage: zhishi expert validate <id> --task <taskId> --result pass|fail [--note "..."]');
+    }
+    const res = await callApi('expert/validate', {
+      id,
+      taskId,
+      result,
+      ...(typeof flags.note === 'string' ? { note: flags.note } : {}),
+    });
+    return printExpertApiResult(res, jsonMode, (data) => {
+      const s = (data.summary ?? {}) as { total?: number; passed?: number; failed?: number };
+      console.log(`✓ 条目 #${id} 验证已记录：task=${taskId} ${result}；汇总 ${s.passed ?? 0}/${s.total ?? 0} pass, ${s.failed ?? 0} fail`);
+    });
+  }
+  if (action === 'validations') {
+    const id = parseExpertIdArg(rest[0], 'usage: zhishi expert validations <id>');
+    if (id === null) return { success: false, error: 'usage' };
+    const res = await callApi('expert/validations', { id });
+    return printExpertApiResult(res, jsonMode, (data) => {
+      const list = (Array.isArray(data.validations) ? data.validations : []) as Array<Record<string, unknown>>;
+      const s = (data.summary ?? {}) as { total?: number; passed?: number; failed?: number };
+      console.log(`汇总：${s.passed ?? 0}/${s.total ?? 0} pass, ${s.failed ?? 0} fail`);
+      for (const v of list) {
+        console.log(`#${String(v.id)}  ${String(v.taskId)}  ${String(v.result)}  ${v.by ? String(v.by) : '—'}`);
+      }
+    });
+  }
+  if (action === 'enable' || action === 'disable') {
+    const id = parseExpertIdArg(rest[0], `usage: zhishi expert ${action} <id>`);
+    if (id === null) return { success: false, error: 'usage' };
+    const enabled = action === 'enable';
+    // I3：启用门——至少一条验证且无失败；--force 跳过。
+    if (enabled && !flags.force) {
+      const check = await callApi('expert/validations', { id });
+      if (check.success) {
+        const s = (check.data as { summary?: { total?: number; failed?: number } } | undefined)?.summary;
+        if (!s || !s.total || (s.failed ?? 0) > 0) {
+          return expertFail(
+            '启用前需要至少一条通过的验证且无失败；先 `zhishi expert validate <id> --task <taskId> --result pass`，或加 --force 跳过',
+          );
+        }
+      }
+    }
+    const res = await callApi('expert/update', { id, enabled });
+    return printExpertApiResult(res, jsonMode, (data) => {
+      const entry = (data.entry ?? {}) as Record<string, unknown>;
+      console.log(`✓ 条目 #${id} 已${enabled ? '启用' : '停用'}（enabled=${entry.enabled !== false}）`);
     });
   }
   if (action === 'rm') {
@@ -2432,7 +2533,7 @@ function buildRequestBody(
     if (action === 'down') {
       return { id: requirePositional(rest[0] ?? (flags.id as string | undefined), 'instance-id', 'env down', 'id') };
     }
-    if (action === 'rm') {
+  if (action === 'rm') {
       return { id: requirePositional(rest[0] ?? (flags.id as string | undefined), 'instance-id', 'env rm', 'id') };
     }
     if (action === 'exec') {
@@ -2618,6 +2719,13 @@ function buildRequestBody(
       };
     }
     if (action === 'get') return { id: requirePositional(rest[0] ?? (flags.id as string | undefined), 'task-id', 'task get', 'id') };
+    if (action === 'accept') {
+      return {
+        id: rest[0],
+        note: flags.note,
+        artifactHash: flags.artifactHash,
+      };
+    }
     if (action === 'update-status') {
       return {
         id: rest[0],
@@ -2656,6 +2764,9 @@ function buildRequestBody(
         sourceThoughtId: flags.sourceThoughtId,
         tags: typeof flags.tags === 'string'
           ? (flags.tags as string).split(',').map(s => s.trim()).filter(Boolean)
+          : undefined,
+        dependsOn: typeof flags.dependsOn === 'string'
+          ? (flags.dependsOn as string).split(',').map(s => s.trim()).filter(Boolean)
           : undefined,
         // Scheduling-detail fields the Rust TaskCreateDirectInput already
         // accepts. Before issue #205 only the create-from-alignment path
@@ -2706,6 +2817,9 @@ function buildRequestBody(
       if (typeof flags.tags === 'string') {
         body.tags = (flags.tags as string).split(',').map(s => s.trim()).filter(Boolean);
       }
+      if (typeof flags.dependsOn === 'string') {
+        body.dependsOn = (flags.dependsOn as string).split(',').map(s => s.trim()).filter(Boolean);
+      }
       const notification = buildNotificationFromFlags(flags);
       // CLI merges with existing notification before sending — see the
       // notification-merge block in main() so partial patches like
@@ -2733,6 +2847,9 @@ function buildRequestBody(
         tags: typeof flags.tags === 'string'
           ? (flags.tags as string).split(',').map(s => s.trim()).filter(Boolean)
           : undefined,
+        dependsOn: typeof flags.dependsOn === 'string'
+          ? (flags.dependsOn as string).split(',').map(s => s.trim()).filter(Boolean)
+          : undefined,
         // Identical override contract to create-direct above — keep these two
         // in lockstep.
         model: flags.model,
@@ -2758,6 +2875,19 @@ function buildRequestBody(
           limit: flags.budgetLimit !== undefined ? Number(flags.budgetLimit) : undefined,
         },
         ...(flags.stallPrompt !== undefined ? { stallPrompt: flags.stallPrompt } : {}),
+        ...(typeof flags.verifyCmd === 'string' && flags.verifyCmd.trim()
+          ? {
+              verification: {
+                command: flags.verifyCmd.trim(),
+                ...(flags.verifyExit !== undefined ? { expectExitCode: Number(flags.verifyExit) } : {}),
+                ...(typeof flags.verifyContains === 'string' ? { expectContains: flags.verifyContains } : {}),
+                ...(flags.verifyTimeoutMs !== undefined ? { timeoutMs: Number(flags.verifyTimeoutMs) } : {}),
+                ...(typeof flags.verifyBaselineEnv === 'string' ? { baselineEnvKey: flags.verifyBaselineEnv } : {}),
+                ...(flags.verifyBaselineExit !== undefined ? { baselineExpectExitCode: Number(flags.verifyBaselineExit) } : {}),
+                ...(typeof flags.verifyBaselineContains === 'string' ? { baselineExpectContains: flags.verifyBaselineContains } : {}),
+              },
+            }
+          : {}),
         workspace: flags.workspace,
       };
     }
@@ -2828,15 +2958,13 @@ function resolveTaskMdContent(
       process.exit(2);
     }
     try {
-      // Lazy require — same pattern as the cron `--prompt-file` reader
-      // (keeps startup fast for commands that don't need fs).
-      const fs = require('fs') as typeof import('fs');
-      const stat = fs.statSync(filePath);
+      // 顶层 import（与 readTextFileFlag 同款）：ESM 下裸 require 未定义。
+      const stat = statSync(filePath);
       if (stat.size > TASK_MD_MAX_BYTES) {
         console.error(`Error: --taskMdFile "${filePath}" is ${stat.size} bytes, exceeds ${TASK_MD_MAX_BYTES} (1 MB) limit`);
         process.exit(1);
       }
-      const raw = fs.readFileSync(filePath, 'utf-8');
+      const raw = readFileSync(filePath, 'utf-8');
       if (raw.includes('\0')) {
         console.error(`Error: --taskMdFile "${filePath}" contains NUL bytes (is this a binary file?)`);
         process.exit(1);

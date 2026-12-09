@@ -39,6 +39,7 @@ import {
 } from './task/store';
 // S3：任务写路径本地实现（语义照 Rust task.rs / management_api.rs）。
 import {
+  taskAccept,
   taskAppendSession,
   taskArchive,
   taskCreateDirect,
@@ -145,7 +146,7 @@ import { resolveLoopModel } from './loop/pi-provider';
 import { runLoopText } from 'zhishi-loop-core/loop';
 import { buildLoopTranscript } from './loop/transcript';
 import { exportReport } from './report/export';
-import { registerReportArtifact } from './report/artifacts';
+import { registerReportArtifact, findLatestReportArtifactForLine } from './report/artifacts';
 import { loadEnabledAgents } from './agents/agent-loader';
 import { getZhiShiDataDir } from './utils/app-dirs';
 import { join } from 'path';
@@ -163,7 +164,12 @@ import {
   insertEntry,
   listDrafts,
   listEntries,
+  listEntryHistory,
+  listExpertValidations,
   openExpertStore,
+  recordExpertValidation,
+  rollbackEntry,
+  expertValidationSummary,
   updateEntry,
   type ExpertEntry,
 } from './expert/store';
@@ -830,6 +836,13 @@ Commands:
   new <标题> [--reviewer X]                       编辑器往返新建：模板临时文件 → $EDITOR → 校验 → 落库
   edit <id>                                       导出全文到编辑器往返 → 校验 → 更新
   rm <id>                                         删除（builtin 条目随包分发，服务端拒删）
+  history <id>                                    条目版本历史（新→旧；update 前自动快照）
+  rollback <id> [--historyId N]                   回滚到最近/指定历史版本（回滚本身可再撤销）
+  validate <id> --task <taskId> --result pass|fail
+                                                记录验证结果（按任务最新结果汇总）
+  validations <id>                               查看验证台账与汇总
+  enable <id> [--force]                          启用条目（默认要求至少一条通过且无失败）
+  disable <id>                                   停用条目（enabled=0；builtin 不可删，用停用）
   review                                          逐条交互审批草稿：[a]批准/[e]编辑后批准/[d]丢弃/[s]跳过
   review --approve <draftId> --reviewer X         非交互批准草稿（脚本/非 TTY）
   review --discard <draftId>                      非交互丢弃草稿
@@ -850,6 +863,8 @@ Commands:
   update <taskId>                 Patch task fields (schedule / notification /
                                   prompt / overrides). Rejected while running.
   update-status <taskId> <status> Transition state (running/verifying/done/blocked/stopped)
+  accept <taskId> [--note "…"] [--artifactHash <sha256>]
+                                  Formal acceptance (verifying → done; records reviewer/artifact hash)
   append-session <taskId> <sid>   Link an SDK session id to a task
   run <taskId>                    Dispatch a todo task for execution
   rerun <taskId>                  Reset to 'todo' and dispatch
@@ -1257,6 +1272,34 @@ export async function handleTaskUpdate(
   }
   return toAdminResponse(await taskUpdate(taskStoreForRead(), payload));
 }
+export async function handleTaskAccept(
+  payload: Record<string, unknown>,
+): Promise<AdminResponse> {
+  let effective = payload;
+  // I3：未显式给 artifactHash 时，按任务关联线取最近一次报告的哈希。
+  if (payload.artifactHash === undefined) {
+    const id = typeof payload.id === 'string' ? payload.id : '';
+    if (id) {
+      const task = await taskStoreForRead().get(id);
+      const lines = [
+        task?.preselectedSessionId,
+        ...(task?.sessionIds ?? []),
+      ].filter((v): v is string => typeof v === 'string' && v.length > 0);
+      for (const line of lines) {
+        const art = findLatestReportArtifactForLine(line);
+        if (art?.artifactHash) {
+          effective = { ...payload, artifactHash: art.artifactHash };
+          break;
+        }
+      }
+    }
+  }
+  const response = toAdminResponse(
+    await taskAccept(taskStoreForRead(), effective, { actorName: currentActor().name }),
+  );
+  return response;
+}
+
 export async function handleTaskUpdateStatus(
   payload: Record<string, unknown>,
 ): Promise<AdminResponse> {
@@ -1787,6 +1830,92 @@ export async function handleExpertShow(payload: { id?: number }, deps: ExpertAdm
  * 对应的 research_events 事件存在——晋升即跨界，来源事件是审计锚点。
  * builtin 不接受 API 输入（随包 seed 写入）。validateEntry 单点不变。
  */
+export async function handleExpertHistory(
+  payload: { id?: number; limit?: number },
+  deps: ExpertAdminDeps = {},
+): Promise<AdminResponse> {
+  const id = Number(payload?.id);
+  if (!Number.isInteger(id) || id <= 0) return { success: false, error: 'usage: expert/history { id }' };
+  try {
+    const db = openExpertStore(deps.baseDir ?? getZhiShiDataDir());
+    return {
+      success: true,
+      data: { history: listEntryHistory(db, id, Number(payload?.limit) || 20) },
+    };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function handleExpertRollback(
+  payload: { id?: number; historyId?: number },
+  deps: ExpertAdminDeps = {},
+): Promise<AdminResponse> {
+  const id = Number(payload?.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return { success: false, error: 'usage: expert/rollback { id, historyId? }' };
+  }
+  const historyId = payload?.historyId !== undefined ? Number(payload.historyId) : undefined;
+  if (historyId !== undefined && (!Number.isInteger(historyId) || historyId <= 0)) {
+    return { success: false, error: 'expert/rollback: historyId 必须是正整数' };
+  }
+  try {
+    const db = openExpertStore(deps.baseDir ?? getZhiShiDataDir());
+    const entry = rollbackEntry(db, id, historyId);
+    if (!entry) return { success: false, error: `expert/rollback: 条目 #${id} 或历史版本不存在` };
+    return { success: true, data: { entry } };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function handleExpertValidate(
+  payload: { id?: number; taskId?: string; result?: string; note?: string; by?: string },
+  deps: ExpertAdminDeps = {},
+): Promise<AdminResponse> {
+  const id = Number(payload?.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return { success: false, error: 'usage: expert/validate { id, taskId, result: pass|fail }' };
+  }
+  const taskId = typeof payload?.taskId === 'string' ? payload.taskId.trim() : '';
+  const result = payload?.result === 'pass' || payload?.result === 'fail' ? payload.result : undefined;
+  if (!taskId || !result) {
+    return { success: false, error: 'usage: expert/validate { id, taskId, result: pass|fail }' };
+  }
+  const note = typeof payload?.note === 'string' && payload.note.trim() ? payload.note.trim() : undefined;
+  const by = typeof payload?.by === 'string' && payload.by.trim() ? payload.by.trim() : undefined;
+  try {
+    const db = openExpertStore(deps.baseDir ?? getZhiShiDataDir());
+    const validation = recordExpertValidation(db, { entryId: id, taskId, result, note, by });
+    return {
+      success: true,
+      data: { validation, summary: expertValidationSummary(db, id) },
+    };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function handleExpertValidations(
+  payload: { id?: number; limit?: number },
+  deps: ExpertAdminDeps = {},
+): Promise<AdminResponse> {
+  const id = Number(payload?.id);
+  if (!Number.isInteger(id) || id <= 0) return { success: false, error: 'usage: expert/validations { id }' };
+  try {
+    const db = openExpertStore(deps.baseDir ?? getZhiShiDataDir());
+    return {
+      success: true,
+      data: {
+        validations: listExpertValidations(db, id, Number(payload?.limit) || 50),
+        summary: expertValidationSummary(db, id),
+      },
+    };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export async function handleExpertAdd(payload: Record<string, unknown>, deps: ExpertAdminDeps = {}): Promise<AdminResponse> {
   const rawProvenance = payload?.provenance;
   if (rawProvenance !== undefined && rawProvenance !== 'user' && rawProvenance !== 'promoted') {
@@ -3578,7 +3707,12 @@ export async function handleReportExport(payload: {
   if (!result.success) return result;
   // 2.1 下载登记：只登记本次产物，下载端按随机 id 取——不给请求方任意路径能力。
   const downloadId = result.data.archivePath
-    ? registerReportArtifact({ path: result.data.archivePath, reportDir: result.data.reportDir })
+    ? registerReportArtifact({
+        path: result.data.archivePath,
+        reportDir: result.data.reportDir,
+        ...(result.data.artifactHash ? { artifactHash: result.data.artifactHash } : {}),
+        ...(result.data.loopSessionId ? { loopSessionId: result.data.loopSessionId } : {}),
+      })
     : undefined;
   return {
     ...result,

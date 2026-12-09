@@ -21,6 +21,7 @@ import {
   type BgExecOptions,
 } from './bg-exec';
 import { getBgRegistry, type BgRegistry } from './bg-registry';
+import { appendTaskNextConstraint } from './task-state';
 // 1.8.7 P2 署名：turn 起跑人（research_log 的 by / research_archive 纠正的 byUser）。
 import { originatorForSession } from '../auth/actor';
 import {
@@ -302,6 +303,11 @@ const researchLogParameters = Type.Object({
   outcome: Type.String({ enum: [...RESEARCH_OUTCOMES], description: `成败:${RESEARCH_OUTCOMES.join(' / ')}` }),
   summary: Type.String({ description: '成了什么 / 卡在哪 / 有效组合（一句话,蒸馏原料）。与专家知识冲突时在此写明冲突点(谁对谁错都是学习材料)' }),
   bug_class: Type.Optional(Type.String({ enum: [...RESEARCH_BUG_CLASSES], description: `漏洞类别(可空):${RESEARCH_BUG_CLASSES.join(' / ')}` })),
+  next: Type.Optional(Type.String({
+    description:
+      '下一轮必须满足/避开的约束(可选)。写入 per-line 任务状态;空转判定与每轮注入会使用它——' +
+      '失败/卡住时写明「下一步换什么、不能重复哪条死路」比只写 summary 更有用。',
+  })),
   trajectory_ref: Type.Optional(Type.String({
     description:
       '轨迹文件的工作区相对路径(可空)。纪律:产出 PoC/样本/截图等工件时必须挂环境内路径——' +
@@ -340,7 +346,7 @@ function parseExpertRefsParam(raw: string): number[] {
  *  auto-run 线的 run 报告/空转检测按线过滤的归属键；缺省 = 交互线不写）。 */
 export function createResearchLogTool(
   workspace: string,
-  options: { baseDir?: string; loopSessionId?: string } = {},
+  options: { baseDir?: string; loopSessionId?: string; envId?: string } = {},
 ): AgentTool<typeof researchLogParameters, ResearchLogToolDetails> {
   return {
     name: RESEARCH_LOG_TOOL_NAME,
@@ -362,9 +368,14 @@ export function createResearchLogTool(
         ...(params.trajectory_ref ? { trajectoryRef: params.trajectory_ref } : {}),
         ...(expertRefs && expertRefs.length > 0 ? { expertRefs } : {}),
         ...(options.loopSessionId ? { loopSessionId: options.loopSessionId } : {}),
+        ...(options.envId ? { envId: options.envId } : {}),
         // P2 署名：turn 起跑人（无线锚时回落当前 ALS actor/LOCAL）。
         by: originatorForSession(options.loopSessionId).name,
       }, options.baseDir);
+      // I1：把“下一步必须满足/避开什么”写进 per-line 任务状态（空转判定/注入使用）。
+      if (params.next && params.next.trim() && options.loopSessionId) {
+        appendTaskNextConstraint(options.loopSessionId, params.next, options.baseDir);
+      }
       // 1.2.2 promote 常态化:结案(success/stuck)留痕成功后在返回文本里带晋升
       // 提示——harness 原生、零时序猜测;fail 不带(失败教训走蒸馏弧,不是专家知识)。
       // 1.4.6 E#N 口径:研究事件引用写作 E#N(与档案实体 H#/V#/C#/Q# 区分——

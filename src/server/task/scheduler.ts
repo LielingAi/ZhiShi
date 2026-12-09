@@ -480,6 +480,18 @@ function isTerminal(task: Task): boolean {
   return task.deleted || TERMINAL_STATUSES.includes(task.status);
 }
 
+/** I3：前置依赖未完成的任务不得执行（只有 done 算满足；deleted/缺失/其他状态都算未完成）。 */
+export function unmetDependencyIds(
+  dependsOn: readonly string[] | undefined,
+  byId: ReadonlyMap<string, Pick<Task, 'status' | 'deleted'>>,
+): string[] {
+  if (!dependsOn || dependsOn.length === 0) return [];
+  return dependsOn.filter((id) => {
+    const dep = byId.get(id);
+    return !dep || dep.deleted || dep.status !== 'done';
+  });
+}
+
 /** 缺省 sleep：`setTimeout` + **unref**（不阻进程退出；用例要求）。 */
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -838,6 +850,21 @@ export class TaskScheduler {
     if (before !== null) {
       await this.stopForEndCondition(taskId, before);
       return { taskId, status: 'end-condition', executionCount };
+    }
+
+    // I3：依赖门——前置任务必须全部 done 才放行；未满足则按 skipped 轮询重试。
+    if (task.dependsOn && task.dependsOn.length > 0) {
+      const depTasks = await Promise.all(task.dependsOn.map((id) => this.store.getRaw(id)));
+      const byId = new Map<string, Task>();
+      task.dependsOn.forEach((id, i) => {
+        const dep = depTasks[i];
+        if (dep) byId.set(id, dep);
+      });
+      const unmet = unmetDependencyIds(task.dependsOn, byId);
+      if (unmet.length > 0) {
+        console.warn(`[task-scheduler] ${taskId} 依赖未完成，跳过本轮: ${unmet.join(', ')}`);
+        return { taskId, status: 'skipped', error: `dependencies not done: ${unmet.join(', ')}` };
+      }
     }
 
     // ---- 原子占位 ----

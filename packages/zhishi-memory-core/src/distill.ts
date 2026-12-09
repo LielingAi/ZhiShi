@@ -578,31 +578,27 @@ export function writeDistilled(d: DistilledMemory, baseDir: string = getZhiShiDa
  *  （putDistilledEntry——旧版归档、恒 1 条权威）；reminders 逐条（附来源/有效期），
  *  滚动维护——从本次输出里消失的提醒移出（进 archive）。 */
 function writeDistilledToStore(d: DistilledMemory, baseDir: string): void {
-  try {
-    const cap = (s: string) =>
-      s.length > DISTILL_MAX_CHARS_PER_FILE ? s.slice(0, DISTILL_MAX_CHARS_PER_FILE) : s;
-    if (d.userModel.trim()) putDistilledEntry({ kind: 'user-model', content: cap(d.userModel.trim()), salience: 0.9 }, baseDir);
-    if (d.selfModel.trim()) putDistilledEntry({ kind: 'self-model', content: cap(d.selfModel.trim()), salience: 0.9 }, baseDir);
-    if (d.routines.trim()) putDistilledEntry({ kind: 'routines', content: cap(d.routines.trim()), salience: 0.8 }, baseDir);
-    const keys = new Set<string>();
-    for (const line of parseActiveReminders(d.reminders)) {
-      const meta = parseReminderMeta(line);
-      if (!meta) continue;
-      putEntry({
-        kind: 'reminder',
-        content: meta.text,
-        source: meta.source,
-        date: meta.date ?? undefined,
-        expiresAt: validUntilToMs(meta.validUntil),
-        salience: 0.6,
-      }, baseDir);
-      keys.add(contentKey(meta.text));
-    }
-    // 空输出不触发整批清除（空 ≠ 权威视图）；非空输出才是滚动维护的权威视图。
-    if (keys.size > 0) retainReminders(keys, baseDir);
-  } catch (err) {
-    console.warn('[distill] memory store write failed:', err instanceof Error ? err.message : err);
+  const cap = (s: string) =>
+    s.length > DISTILL_MAX_CHARS_PER_FILE ? s.slice(0, DISTILL_MAX_CHARS_PER_FILE) : s;
+  if (d.userModel.trim()) putDistilledEntry({ kind: 'user-model', content: cap(d.userModel.trim()), salience: 0.9 }, baseDir);
+  if (d.selfModel.trim()) putDistilledEntry({ kind: 'self-model', content: cap(d.selfModel.trim()), salience: 0.9 }, baseDir);
+  if (d.routines.trim()) putDistilledEntry({ kind: 'routines', content: cap(d.routines.trim()), salience: 0.8 }, baseDir);
+  const keys = new Set<string>();
+  for (const line of parseActiveReminders(d.reminders)) {
+    const meta = parseReminderMeta(line);
+    if (!meta) continue;
+    putEntry({
+      kind: 'reminder',
+      content: meta.text,
+      source: meta.source,
+      date: meta.date ?? undefined,
+      expiresAt: validUntilToMs(meta.validUntil),
+      salience: 0.6,
+    }, baseDir);
+    keys.add(contentKey(meta.text));
   }
+  // 空输出不触发整批清除（空 ≠ 权威视图）；非空输出才是滚动维护的权威视图。
+  if (keys.size > 0) retainReminders(keys, baseDir);
 }
 
 // ===== 话题弧（UPDATE_MEMORY 的后台继任者） =====

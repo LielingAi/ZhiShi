@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 
 import type { ResearchEvent } from '../memory/store';
+import { resetMemoryStoreForTest } from '../memory/store';
 import {
   autoRunFilePath,
   buildFirstTurnText,
@@ -27,6 +28,7 @@ import {
   DEFAULT_STALL_PROMPT,
   estimateLoopTokens,
   evaluateStall,
+  evaluateVerification,
   injectInteractiveWrapUp,
   isBudgetExhausted,
   listAutoRunRecordFiles,
@@ -61,6 +63,7 @@ beforeEach(() => {
 afterEach(() => {
   clearCompletionDeclarations();
   resetAutoRunRegistryForTest();
+  resetMemoryStoreForTest();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -323,6 +326,13 @@ describe('evaluateStall(空转判定,K=3)', () => {
     expect(evaluateStall({ newValidEvents: 1, previousPhase: 'recon', phase: 'recon', stallStreak: 4 }).stallStreak).toBe(0);
     expect(evaluateStall({ newValidEvents: 0, previousPhase: 'recon', phase: 'analysis', stallStreak: 4 }).stallStreak).toBe(0);
     expect(evaluateStall({ newValidEvents: 0, previousPhase: undefined, phase: 'anchor', stallStreak: 4 }).stallStreak).toBe(0);
+  });
+
+  it('新增负证据/下一轮约束 = 在探索/收敛 → 不算空转', () => {
+    expect(evaluateStall({ newValidEvents: 0, newNegativeEvidence: 1, previousPhase: 'recon', phase: 'recon', stallStreak: 4 }).stallStreak).toBe(0);
+    expect(evaluateStall({ newValidEvents: 0, newNextConstraints: 1, previousPhase: 'recon', phase: 'recon', stallStreak: 4 }).stallStreak).toBe(0);
+    expect(evaluateStall({ newValidEvents: 0, newNegativeEvidence: 0, newNextConstraints: 0, previousPhase: 'recon', phase: 'recon', stallStreak: 2 }))
+      .toEqual({ stallStreak: 3, stalled: true });
   });
 });
 
@@ -766,6 +776,7 @@ describe('startAutoRun(单实例闸 + 注册表)', () => {
   afterEach(() => {
     if (prevDataDir === undefined) delete process.env.ZHISHI_DATA_DIR;
     else process.env.ZHISHI_DATA_DIR = prevDataDir;
+    resetMemoryStoreForTest();
     rmSync(dataDir, { recursive: true, force: true });
   });
 
@@ -901,5 +912,144 @@ describe('startAutoRun(单实例闸 + 注册表)', () => {
     expect(started.data.record.status).toBe('running');
     await waitFor(() => fake.invokeCount >= 1);
     stopAutoRun(started.data.id);
+  });
+});
+
+// ===== 独立验证闸门 =====
+
+describe('auto-run 独立验证', () => {
+  const findEnv = () => ({ id: 'pwn-vm' });
+
+  it('verification 被接受并保留；空 command 拒绝', () => {
+    const base = {
+      name: 'v', envKey: 'pwn-vm', goal: 'g', criteria: ['c'],
+      budget: { kind: 'turns', limit: 3 },
+    };
+    const ok = validateAutoRunStart(
+      { ...base, verification: { command: 'true', expectExitCode: 0 } },
+      { findEnv, now: () => 0, newId: () => 'run-v', loopSessionId: 'ls-v' },
+    );
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.record.verification).toEqual({ command: 'true', expectExitCode: 0 });
+    }
+
+    const bad = validateAutoRunStart(
+      { ...base, verification: { command: '   ' } },
+      { findEnv, now: () => 0, newId: () => 'run-v2', loopSessionId: 'ls-v2' },
+    );
+    expect(bad.ok).toBe(false);
+  });
+
+  it('parseAutoRunRecord 保留 verification（重启后闸门仍在）', () => {
+    const record = makeRecord({ verification: { command: 'true', expectExitCode: 0 } });
+    const parsed = parseAutoRunRecord(JSON.stringify(record));
+    expect(parsed?.verification).toEqual({ command: 'true', expectExitCode: 0 });
+  });
+
+  it('验证通过 → completed；验证命令只跑一次', async () => {
+    const record = makeRecord({ verification: { command: 'true' } });
+    let calls = 0;
+    const fake = makeFakeDeps({
+      resolveEvent: (id) => (id === 1 ? makeEvent(1) : null),
+      runVerification: async () => {
+        calls += 1;
+        return { state: 'verified', detail: 'exit=0' };
+      },
+      invoke: async () => {
+        declareCompletion(record.loopSessionId, '条件一达成,证据 #1', ['输出 flag{…}'], [1]);
+        return { text: 'done', loopSessionId: record.loopSessionId };
+      },
+    });
+    const ctl = createAutoRunController(record);
+    const loop = runAutoRunLoop(record, ctl, fake.deps);
+    await ctl.waitUntilDone();
+    await loop;
+    expect(calls).toBe(1);
+    expect(record.status).toBe('completed');
+  });
+
+  it('验证失败 → 声明被拒，继续推进', async () => {
+    const record = makeRecord({ verification: { command: 'false' } });
+    const fake = makeFakeDeps({
+      resolveEvent: (id) => (id === 1 ? makeEvent(1) : null),
+      runVerification: async () => ({ state: 'failed', detail: 'exit=1' }),
+      invoke: async (input) => {
+        fake.invokeCount += 1;
+        fake.invokeTexts.push(input.text);
+        if (fake.invokeCount === 1) {
+          declareCompletion(record.loopSessionId, '条件一达成,证据 #1', ['输出 flag{…}'], [1]);
+        }
+        await new Promise((r) => setTimeout(r, 0));
+        return { text: 'x', loopSessionId: record.loopSessionId };
+      },
+    });
+    const ctl = createAutoRunController(record);
+    const loop = runAutoRunLoop(record, ctl, fake.deps);
+    const done = ctl.waitUntilDone();
+    await waitFor(() => fake.invokeTexts.length >= 2);
+    expect(fake.invokeTexts[1]).toContain('未通过独立验证');
+    expect(record.status).toBe('running');
+    ctl.requestStop();
+    await done;
+    await loop;
+    expect(record.status).toBe('stopped');
+  });
+
+  it('evaluateVerification: 单命令（exit / contains）', () => {
+    expect(evaluateVerification({ command: 'x' }, { exitCode: 0, output: '' }).state).toBe('verified');
+    expect(evaluateVerification({ command: 'x' }, { exitCode: 1, output: '' }).state).toBe('failed');
+    expect(
+      evaluateVerification({ command: 'x', expectContains: 'flag' }, { exitCode: 0, output: 'no' }).state,
+    ).toBe('failed');
+    expect(
+      evaluateVerification({ command: 'x', expectContains: 'flag' }, { exitCode: 0, output: 'flag{1}' }).state,
+    ).toBe('verified');
+  });
+
+  it('evaluateVerification: 差分（vuln 触发 / baseline 不触发）', () => {
+    const spec = { command: 'x', baselineEnvKey: 'fixed' };
+    expect(
+      evaluateVerification(spec, { exitCode: 0, output: '' }, { exitCode: 1, output: '' }).state,
+    ).toBe('verified');
+    expect(
+      evaluateVerification(spec, { exitCode: 0, output: '' }, { exitCode: 0, output: '' }).state,
+    ).toBe('failed');
+    expect(evaluateVerification(spec, { exitCode: 0, output: '' }).state).toBe('unverified');
+  });
+});
+
+// ===== I2 stop 语义 =====
+
+describe('auto-run stop', () => {
+  it('requestStop abort 当前 invoke，并停止循环', async () => {
+    const record = makeRecord();
+    let sawSignal: AbortSignal | undefined;
+    let aborted = false;
+    const fake = makeFakeDeps({
+      invoke: async (_input, options) => {
+        sawSignal = options.signal;
+        await new Promise<void>((resolve) => {
+          if (!options.signal) {
+            resolve();
+            return;
+          }
+          options.signal.addEventListener('abort', () => {
+            aborted = true;
+            resolve();
+          }, { once: true });
+        });
+        return { text: 'x', loopSessionId: record.loopSessionId };
+      },
+    });
+
+    const ctl = createAutoRunController(record);
+    const loop = runAutoRunLoop(record, ctl, fake.deps);
+    await waitFor(() => sawSignal !== undefined);
+    ctl.requestStop();
+    await loop;
+
+    expect(aborted).toBe(true);
+    expect(record.status).toBe('stopped');
   });
 });

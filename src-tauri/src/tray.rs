@@ -104,8 +104,9 @@ pub fn setup_tray<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::er
 
 /// Show the main window (and focus it).
 ///
-/// 1.3.9 TUI 退役:启动/二次实例/托盘/macOS Dock Reopen 各入口统一走这里
-/// ——GUI 主窗口是唯一交互面。若主窗口不存在(极端时序)静默降级为无操作。
+/// 2.1 起 GUI 主窗口已删除——桌面壳是**无窗口**的，因此本函数在 windowless
+/// 形态下恒为无操作。保留签名是因为托盘/二次实例/通知等调用点仍在；若未来
+/// 恢复窗口，只需让 `main` 窗口重新存在即可。
 pub fn show_main_window<R: Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();

@@ -27,6 +27,7 @@ import {
   type SecurityCapabilitiesData,
 } from './system-prompt-security';
 import { renderArchiveForInjection, type ArchiveSnapshot } from './loop/archive';
+import { renderTaskStateForInjection, type TaskState } from './loop/task-state';
 
 // ===== Scenario types =====
 
@@ -171,6 +172,10 @@ function renderTemplate(template: string, vars: Record<string, string>): string 
 // ===== Main entry =====
 
 export interface SystemPromptOptions {
+  /** 每段系统提示的字符数回调（I0 观测：prompt 分段基线；不影响提示内容）。 */
+  onSection?: (name: string, chars: number) => void;
+  /** I1：按线的任务状态（目标/约束/负证据/下一步/验证）；空状态零注入。 */
+  taskState?: TaskState;
   /** Whether Playwright MCP with storage capability is enabled in this session */
   playwrightStorageEnabled?: boolean;
   /**
@@ -259,14 +264,20 @@ export interface SystemPromptOptions {
 
 export function buildSystemPromptAppend(scenario: InteractionScenario, options?: SystemPromptOptions): string {
   const parts: string[] = [];
+  const report = options?.onSection;
+  const push = (name: string, text: string | undefined | null): void => {
+    if (!text) return;
+    parts.push(text);
+    report?.(name, text.length);
+  };
 
   // L1: Base identity (always) — rendered with current runtime's display name.
-  parts.push(renderTemplate(TMPL_BASE_IDENTITY, {
+  push('base', renderTemplate(TMPL_BASE_IDENTITY, {
     runtimeName: getRuntimeDisplayName(options?.runtime),
   }));
 
   // L2: Interaction channel (按场景分述——cron/auto-run 是 headless 触发，没有实时对话方)
-  parts.push(
+  push('channel',
     scenario.type === 'cron' ? TMPL_CHANNEL_CRON
     : scenario.type === 'auto-run' ? TMPL_CHANNEL_AUTO_RUN
     : scenario.type === 'security' ? TMPL_CHANNEL_SECURITY
@@ -276,7 +287,7 @@ export function buildSystemPromptAppend(scenario: InteractionScenario, options?:
   // L2.5: 输出风格（2.1）——只有实时对话方需要「先看结论」；cron / auto-run
   // 的读者是日志，保持简洁但不需要双层结构。
   if (scenario.type === 'security' || scenario.type === 'desktop') {
-    parts.push(TMPL_OUTPUT_STYLE);
+    push('output_style', TMPL_OUTPUT_STYLE);
   }
 
   // L3: Scenario instructions (stacked as needed)
@@ -284,7 +295,7 @@ export function buildSystemPromptAppend(scenario: InteractionScenario, options?:
     const intervalText = scenario.intervalMinutes >= 60
       ? `${Math.floor(scenario.intervalMinutes / 60)} 小时${scenario.intervalMinutes % 60 > 0 ? ` ${scenario.intervalMinutes % 60} 分钟` : ''}`
       : `${scenario.intervalMinutes} 分钟`;
-    parts.push(renderTemplate(TMPL_CRON_TASK, {
+    push('cron_task', renderTemplate(TMPL_CRON_TASK, {
       taskId: scenario.taskId,
       intervalText,
       aiCanExit: scenario.aiCanExit ? 'true' : '',  // non-empty = truthy for {{#if}}
@@ -295,54 +306,56 @@ export function buildSystemPromptAppend(scenario: InteractionScenario, options?:
   // scenarios. Both builtin SDK and external CLIs load the design contract via
   // `zhishi widget readme <module>` invoked through their shell tool.
   const widgetSection = buildWidgetSection(scenario);
-  if (widgetSection) parts.push(widgetSection);
+  push('widget', widgetSection);
 
   // L3: Distilled memory (宪章 §4.1) — constant-size cognitive layer.
   // Zero injection when no distilled
   // files exist yet (first-run installs, fresh workspaces).
   const distilledMemorySection = buildDistilledMemorySection(options?.distilledMemory);
-  if (distilledMemorySection) parts.push(distilledMemorySection);
+  push('distilled_memory', distilledMemorySection);
 
   // L3: security 场景段（安全研究员版 P1 S1 + D1 + D4）——认知内核 + 动态能力
   // 清单 + 代码原生通道 + 研究成败信号教学 + 研究记忆反喂（蒸馏闭环的最后
   // 一环）。全部零注入语义 + 每段硬字符上限（见 system-prompt-security.ts）。
   if (scenario.type === 'security' || scenario.type === 'auto-run') {
     const kernelSection = buildSecurityKernelSection();
-    if (kernelSection) parts.push(kernelSection);
+    push('security_kernel', kernelSection);
     const capabilitiesSection = buildSecurityCapabilitiesSection(
       options?.securityCapabilities,
     );
-    if (capabilitiesSection) parts.push(capabilitiesSection);
+    push('capabilities', capabilitiesSection);
     const nativeCodeSection = buildNativeCodeSection();
-    if (nativeCodeSection) parts.push(nativeCodeSection);
+    push('native_code', nativeCodeSection);
     const researchLogSection = buildResearchLogSection();
-    if (researchLogSection) parts.push(researchLogSection);
+    push('research_log', researchLogSection);
     const researchMemorySection = buildResearchMemorySection(
       options?.securityResearchMemory,
       { domain: options?.securityResearchDomain },
     );
-    if (researchMemorySection) parts.push(researchMemorySection);
+    push('research_memory', researchMemorySection);
     // 1.6.8 M1：任务形态教学段（mission 挂会话线，人设定；无类型零注入）
     const missionSection = buildMissionSection(options?.mission);
-    if (missionSection) parts.push(missionSection);
+    push('mission', missionSection);
   }
 
   // L3: 研究档案实时状态段（1.4.4，security / auto-run）——模型在显式研究
   // 状态上继续工作，不从历史脑补。零注入语义 + 硬顶（renderArchiveForInjection）。
   if (scenario.type === 'security' || scenario.type === 'auto-run') {
+    // I1：任务状态层（按线；空状态零注入）。
+    push('task_state', options?.taskState ? renderTaskStateForInjection(options.taskState) : undefined);
     const archiveSection = renderArchiveForInjection(options?.researchArchive);
-    if (archiveSection) parts.push(archiveSection);
+    push('archive', archiveSection);
     // 1.5.1 专家知识邻域投影（唯一注入路径）——harness 确定性检索注入，
     // 预渲染段非空才追加（零注入语义；透明标注列 #id）。
-    if (options?.expertKnowledge) parts.push(options.expertKnowledge);
+    push('expert', options?.expertKnowledge);
     // 1.6.7 R1 子代理编目（可委派名册进决策视野；调用方只在锚定环境时传）
     const subagentSection = buildSubagentCatalogSection(options?.subagents);
-    if (subagentSection) parts.push(subagentSection);
+    push('subagent_catalog', subagentSection);
   }
 
   // L3: Browser storage state save instruction (when Playwright with --caps=storage is active)
   if (options?.playwrightStorageEnabled) {
-    parts.push(TMPL_BROWSER_STORAGE_STATE);
+    push('browser_storage', TMPL_BROWSER_STORAGE_STATE);
   }
 
   // L4: CLI-backed capability hints — gated by cliToolsEnabled; sections that
@@ -351,7 +364,7 @@ export function buildSystemPromptAppend(scenario: InteractionScenario, options?:
   // pi 内置引擎（无宿主 shell）只保留 cron 自退标记段。
   if (options?.cliToolsEnabled) {
     const cliTools = buildCliToolsAppend(scenario, { hostShell: options?.cliHostShell ?? true });
-    if (cliTools) parts.push(cliTools);
+    push('cli_tools', cliTools);
   }
 
   return parts.join('\n\n');

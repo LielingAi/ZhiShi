@@ -286,6 +286,21 @@ describe('B8(1.2.6):子 loop 接 abort + 压缩', () => {
     const opts = runLoopMock.mock.calls[0][0] as { signal?: AbortSignal };
     expect(opts.signal).toBeUndefined();
   });
+
+  it('spawnSubLoop:必须把 output-guard(afterToolCall)传给子 loop', async () => {
+    runLoopMock.mockImplementation(async function* () {
+      yield { type: 'done', messages: [] };
+    });
+    await spawnSubLoop({
+      prompt: 'x',
+      env: VM_ENV,
+      resolution: RESOLUTION,
+      parentAllowedTools: PARENT_TOOLS,
+    });
+    const opts = runLoopMock.mock.calls[0][0] as { afterToolCall?: unknown };
+    // 子 loop 与主 loop 共享出向净化；缺失会让子代理工具输出绕过 output-guard。
+    expect(typeof opts.afterToolCall).toBe('function');
+  });
 });
 
 describe('审查 #10:委派白名单与子 loop 工具注册同源(recall 可取回)', () => {
@@ -337,5 +352,18 @@ describe('审查 #10:委派白名单与子 loop 工具注册同源(recall 可取
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('I3：sharedContext 注入子 loop 系统提示（父线共享证据）', async () => {
+    const { spawn, calls } = fakeSpawn();
+    const tool = createDelegateTaskTool({
+      env: VM_ENV,
+      resolution: RESOLUTION,
+      parentAllowedTools: PARENT_TOOLS,
+      spawn,
+      sharedContext: '父线已排除：/upload → WAF 403',
+    });
+    await tool.execute('tc-share', { task: 'x' });
+    expect(calls[0].systemPrompt).toContain('父线已排除');
   });
 });

@@ -25,6 +25,7 @@ import { listResearchEvents, resetMemoryStoreForTest } from '../memory/store';
 import { insertEntry, openExpertStore, resetExpertStoreForTest } from '../expert/store';
 import type { ValidatedExpertEntry } from '../expert/validate';
 import { createBgRegistry } from './bg-registry';
+import { loadTaskState } from './task-state';
 
 const VM_ENTRY: EnvironmentEntry = {
   id: 'pwn-vm',
@@ -278,6 +279,24 @@ describe('createEnvBgTool', () => {
 });
 
 describe('createResearchLogTool', () => {
+  it('next 写入任务状态（下一轮约束）', async () => {
+    const baseDir = mkdtempSync(join(tmpdir(), 'zhishi-research-log-next-'));
+    try {
+      const tool = createResearchLogTool('E:/work', { baseDir, loopSessionId: 'ls-next-1' });
+      await tool.execute('tc-next', {
+        task_kind: 'pentest',
+        outcome: 'fail',
+        summary: 'WAF 拦截',
+        next: '改走双写绕过 WAF',
+      });
+      const state = loadTaskState('ls-next-1', baseDir);
+      expect(state?.nextConstraints).toContain('改走双写绕过 WAF');
+    } finally {
+      resetMemoryStoreForTest();
+      rmSync(baseDir, { recursive: true, force: true });
+    }
+  });
+
   it('options.loopSessionId 随事件落库（1.7.5 线归属键）', async () => {
     const baseDir = mkdtempSync(join(tmpdir(), 'zhishi-research-log-tool-'));
     try {

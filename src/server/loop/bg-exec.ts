@@ -216,7 +216,12 @@ export function buildBgKillRemote(tag: string, family: OsFamily = 'linux'): stri
   return (
     `t=${BG_DIR}/${tag}; ` +
     `if [ ! -f $t.pid ]; then echo missing; ` +
-    `elif ps -p "$(cat $t.pid)" >/dev/null 2>&1; then kill "$(cat $t.pid)" && echo killed:$(cat $t.pid) || echo kill-failed; ` +
+    `elif ps -p "$(cat $t.pid)" >/dev/null 2>&1; then ` +
+    `p=$(cat $t.pid); ` +
+    `kill -TERM -- -$p 2>/dev/null; pkill -TERM -P $p 2>/dev/null; kill -TERM $p 2>/dev/null; ` +
+    `sleep 1; ` +
+    `if ps -p $p >/dev/null 2>&1; then kill -KILL -- -$p 2>/dev/null; pkill -KILL -P $p 2>/dev/null; kill -KILL $p 2>/dev/null; fi; ` +
+    `echo killed:$p; ` +
     `else echo not-running; fi`
   );
 }
