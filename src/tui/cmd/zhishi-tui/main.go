@@ -156,7 +156,7 @@ loop:
 			}
 			counts[ev.Kind]++
 			// 忽略返回的 Cmd：探针没有消息循环，只借归约逻辑。
-			m, _ = m.Update(app.EventMsg(ev))
+			m, _ = m.Update(app.EventMsg{Event: ev})
 		case <-deadline:
 			break loop
 		}

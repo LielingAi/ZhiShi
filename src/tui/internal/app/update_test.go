@@ -32,7 +32,7 @@ func runes(s string) tea.KeyMsg {
 // feed 把事件喂进归约器，忽略 Cmd（探针也是这么用的）。
 func feed(m Model, evs ...protocol.Event) Model {
 	for _, ev := range evs {
-		m, _ = m.Update(EventMsg(ev))
+		m, _ = m.Update(EventMsg{Event: ev})
 	}
 	return m
 }

@@ -143,6 +143,23 @@ describe('P3b SSE 按线分流', () => {
     }
   });
 
+  it('last-value cache: other line status not replayed even when that line has no live engine', async () => {
+    // 复现：切到新线后，旧线（无 live 引擎）残留的 chat:status 被重放给新线订阅者，
+    // 前端据此把 sessionId 改回旧线，导致后续 send 发错线。
+    __setLineLiveProbe(() => false);
+    broadcast('chat:status', { sessionState: 'running', sessionId: 'ls-old' }, { line: 'ls-old' });
+    broadcast('chat:status', { sessionState: 'idle', sessionId: 'ls-a' }, { line: 'ls-a' });
+    const a = createSseClient(() => {}, { line: 'ls-a' });
+    const ca = makeCollector(a.response);
+    try {
+      const all = await ca.waitFor((s) => s.includes('ls-a'), 800);
+      expect(all).toContain('ls-a');
+      expect(all).not.toContain('ls-old');
+    } finally {
+      a.client.close();
+    }
+  });
+
   it('headless fan-out 仍受线权限约束（canReadLine 拒绝则不投递）', async () => {
     __setLineLiveProbe(() => false);
     const a = createSseClient(() => {}, { line: 'ls-a', canReadLine: (line) => line === 'ls-a' });

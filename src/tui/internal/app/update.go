@@ -39,7 +39,12 @@ type (
 	// 导出是因为非 TTY 探针（cmd/zhishi-tui --probe）要复用同一个归约器：
 	// 探针不跑 bubbletea 循环，只把事件喂进 Update，保证"验证过的路径"就是
 	// 真实前端跑的那条。
-	EventMsg protocol.Event
+	EventMsg struct {
+		Event protocol.Event
+		// Gen 是产生这帧的订阅代次。换线/换环境/重置后 SubGen++，旧订阅残留的
+		// 帧因 Gen 不匹配被丢弃，不能再写进新会话的块表。
+		Gen int
+	}
 	// streamEndMsg 是 SSE 通道结束（正常关闭或异常）。gen 用来丢弃过期订阅
 	// 的收尾消息——重连后旧通道关闭会晚一步到达。
 	streamEndMsg struct {
@@ -154,6 +159,13 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			m.Connected = false
 			return m, nil
 		}
+		if msg.gen < m.SubGen {
+			// 迟到的旧订阅（已过代次）：关掉它，别让它顶替当前订阅。
+			if msg.sub != nil {
+				msg.sub.Close()
+			}
+			return m, nil
+		}
 		m.Sub = msg.sub
 		m.SubGen = msg.gen
 		m.Connected = true
@@ -161,7 +173,13 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m, waitForEvent(msg.sub, msg.gen)
 
 	case EventMsg:
-		ev := protocol.Event(msg)
+		if msg.Gen != m.SubGen {
+			// 过期订阅（旧线/旧会话/重置前）遗留的一帧：直接丢弃。
+			// 否则旧线的冷历史 chat:message-replay 会把 msg:<id> 写回新块表，
+			// 与新会话同 id 冲突，表现为“我发的和显示的不一样”、you 消失。
+			return m, nil
+		}
+		ev := msg.Event
 		m.EventCounts[ev.Kind]++
 		wasRunning := m.Running()
 		m.applyEvent(ev)
@@ -216,7 +234,8 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.SessionID = msg.sessionID
 		m.SessionTitle = ""
 		m.Store.Reset()
-		return m, subscribeCmd(m.Ctx, m.Client, m.SessionID, m.SubGen)
+		// 旧订阅必须作废（关流 + 代次自增），否则旧线的冷历史仍会灌进新会话的块表。
+		return m, m.reconnect()
 
 	case sendMsg:
 		switch {
@@ -1261,7 +1280,10 @@ func (m *Model) applyEvent(ev protocol.Event) {
 		if ev.SessionState != "" {
 			m.SessionSt = ev.SessionState
 		}
-		if ev.SessionID != "" {
+		// chat:status 只是本线的状态播报，不能拿它改「当前订阅线」。别的线(或旧线)
+		// 的残留状态若带了自己的 sessionId，一旦覆盖 m.SessionID，后续 /chat/send
+		// 就会发回旧线(实机：切 local 后 envId 仍 none)。只在尚未接线或同一线时采纳。
+		if ev.SessionID != "" && (m.SessionID == "" || m.SessionID == ev.SessionID) {
 			m.SessionID = ev.SessionID
 		}
 
@@ -1908,7 +1930,7 @@ func waitForEvent(sub *client.Subscription, gen int) tea.Cmd {
 	return func() tea.Msg {
 		ev, ok := <-sub.Events
 		if ok {
-			return EventMsg(ev)
+			return EventMsg{Event: ev, Gen: gen}
 		}
 		err, _ := <-sub.Errs
 		return streamEndMsg{err: err, gen: gen}

@@ -1026,7 +1026,11 @@ export function createSseClient(onClose: (client: SseClient) => void, opts: {
         const sep = cacheKey.indexOf('::');
         const event = sep >= 0 ? cacheKey.slice(0, sep) : cacheKey;
         const keyLine = sep >= 0 ? cacheKey.slice(sep + 2) : '';
-        if (subscribedLine !== undefined && keyLine !== '' && keyLine !== subscribedLine && lineLiveProbe(keyLine)) {
+        // 只重放「本线」与「全局(空后缀)」的状态。别的线(无论是否有 live 引擎)
+        // 的 chat:status 一律不重放——否则刚切到新线的订阅者会被旧线残留的
+        // `{sessionId}` 覆盖自己的会话 id，导致后续 /chat/send 又发回旧线
+        // (实机：切 local 后 send 仍落在 host 线，envId=none，无 env_exec)。
+        if (subscribedLine !== undefined && keyLine !== '' && keyLine !== subscribedLine) {
           continue; // 别的 live 线的状态不重放给本线订阅者
         }
         console.log(`[sse] replaying cached ${event} to client ${client?.id}`);

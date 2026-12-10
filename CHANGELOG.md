@@ -18,6 +18,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-10
+
+> **换环境/切线/重置后的会话隔离修复**：修好“我发的和显示的不一样”“`you` 消失”“切到 local 后仍跑在 host 线、没有 `env_exec`”。
+
+### Fixed
+- **TUI 过期订阅帧串线**：`EventMsg` 增加订阅代次（generation），换线/换环境/`/reset` 后 `SubGen++`，旧订阅残留的 SSE 帧一律丢弃；`subscribedMsg` 忽略迟到的旧代次订阅。修复旧线冷历史把 `msg:<id>` 写回新会话块表、与同 id 冲突导致用户消息显示成旧内容、`you` 块消失的问题。
+- **新建会话不再残留并行订阅**：`newSessionMsg` 统一走 `reconnect()`（关旧流 + 代次自增）。
+- **切换环境后 `env_exec` 丢失**：SSE last-value 缓存重放 `chat:status` 时，带线订阅者只收「本线 + 全局」状态，别的线（哪怕无 live 引擎）不再重放；修复切到新线后被旧线 `sessionId` 覆盖、后续 `/chat/send` 又发回旧线、`envId=none` 无 `env_exec` 的问题。
+- **TUI `chat:status` 不再改当前订阅线**：只在本线或空线时采纳 `sessionId`，避免被旧线状态顶替。
+
+### Tests
+- 新增 `src/tui/internal/app/eventmsg_gen_test.go`（过期帧不落块、当前帧正常）。
+- 新增 `src/server/sse-line-routing.unit.test.ts` 用例（旧线无 live 引擎时其 `chat:status` 也不重放）。
+
 ## [2.2.11] - 2026-11-05
 
 > **工作记忆形态修复：目录卡不再吃掉正文**。长会话里「先对账、再对账、永远对账」的空转，根因是窗口里 64% 是「段#N 已沉淀，原文在第 X 行」的目录卡，正文只剩 2.5k token——模型除了 recall 没有别的可做。四项一起改。

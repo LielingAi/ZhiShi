@@ -69,7 +69,7 @@ func TestSessionTitleAndMission(t *testing.T) {
 func TestArchiveChangedRefreshesOpenPanel(t *testing.T) {
 	m := testModel()
 	m.PushOverlay(newArchiveOverlay())
-	m2, _ := m.Update(EventMsg(protocol.Event{Kind: protocol.KindArchiveChanged}))
+	m2, _ := m.Update(EventMsg{Event: protocol.Event{Kind: protocol.KindArchiveChanged}})
 	// 测试里没有 Admin，reload 会立刻落 loadFailed——状态离开 idle 就证明被调到了。
 	ov, ok := m2.TopOverlay()
 	if !ok {

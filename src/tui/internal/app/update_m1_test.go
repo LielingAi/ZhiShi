@@ -394,7 +394,7 @@ func TestQueueAndSubagentDedupe(t *testing.T) {
 
 func TestTickDrivesElapsedAndStopsWhenIdle(t *testing.T) {
 	m := testModel()
-	m, cmd := m.Update(EventMsg(protocol.Event{Kind: protocol.KindStatus, SessionState: "running"}))
+	m, cmd := m.Update(EventMsg{Event: protocol.Event{Kind: protocol.KindStatus, SessionState: "running"}})
 	if cmd == nil {
 		t.Fatal("turn 开跑时应挂上秒表")
 	}
@@ -411,7 +411,7 @@ func TestTickDrivesElapsedAndStopsWhenIdle(t *testing.T) {
 		t.Fatalf("时长应按 Now-TaskStarted 算，实际 %v", got)
 	}
 
-	m, _ = m.Update(EventMsg(protocol.Event{Kind: protocol.KindStatus, SessionState: "idle"}))
+	m, _ = m.Update(EventMsg{Event: protocol.Event{Kind: protocol.KindStatus, SessionState: "idle"}})
 	m, cmd = m.Update(tickMsg(start.Add(91 * time.Second)))
 	if cmd != nil {
 		t.Fatal("turn 结束后不该再 tick")
