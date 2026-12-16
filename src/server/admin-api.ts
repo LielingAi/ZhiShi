@@ -369,6 +369,7 @@ const allProviders = getAllEffectiveProviders(config);
       vendor: p.vendor ? String(p.vendor) : undefined,
       baseUrl: cfg?.baseUrl ? String(cfg.baseUrl) : undefined,
       isBuiltin: !!p.isBuiltin,
+      serialToolCalls: p.serialToolCalls === true,
       protocol: p.apiProtocol ? String(p.apiProtocol) : 'anthropic',
       enabled: p.enabled !== false,
       hasApiKey: id === 'kimi' ? hasKimiUsableKey : !!apiKeys[id],

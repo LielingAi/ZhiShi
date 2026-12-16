@@ -3,7 +3,7 @@
 > 性质：架构整改计划。依据两轮纯代码审计（未引用产品文档）。
 > 目标：消除「同一域多实现 / 多入口 / 多存储」，收敛单一 owner，净删除重复复杂度。
 
-## 0. 状态快照（2026-12-14）
+## 0. 状态快照（2026-12-16，W0.5–W7 全部完成）
 
 - **W0.5 完成**：`runtime-ownership.ts` 单一判定（任务/蒸馏同源）；`TaskService` 端口（蒸馏去 Rust management `/api/task` 依赖）；`cron-executor` 外移 + 组合根注入，消除 `scheduler↔cron/routes` 环。
 - **W1 完成**：`admin/routes.manifest.ts` 成为「admin 路由 + ACL」单一来源（114 通用 + 18 special = 132 条）；删除 `roles.ts` 手工 `ADMIN_ROUTE_ROLE` 表；`requiredRoleFor` 查 manifest。
@@ -12,7 +12,10 @@
 - **W4 完成**：SSE 全拆分（routing / replay-cache / priority / transport / format / connection，`sse.ts` 221 行门面）；
   chat-engine 外置 `session-env` / `chat-helpers` / `engine-registry` / `queue-controller` / `prompt-assembler` /
   `turn-tools` / `turn-notes` / `turn-gaps` / `turn-persist` / `turn-runner`（start+run）。
-- **测试基线（本次全绿）**：typecheck ✅；eslint(`--max-warnings=0`)+depcruise ✅；全量 vitest(unit+stateful) **232 files · 2864 passed · 6 skipped**；coverage（W3 前测得）71.98% stmt / 82.75% branch；Go `build`/`vet`/`test -count=1` + Rust `cargo check`/`clippy -D warnings` ✅；TUI 三探针 ✅。
+- **W5 完成**：`environment/driver.ts` 统一 docker/vmware/hyperv/vbox 的 `up/down/rm/exec/ps` 与能力声明；`ps` 四源采集走 `defaultEnvironmentPsSources()`；`up` 后处理经 `onStarted` 钩子注入，保持 `environment/*` 不反向依赖 `admin-api`。
+- **W6 完成**：`shared/config/*` 域拆分；SSE 事件/payload schema 单一源生成 `sse-events.generated.ts`（含 `SseEventPayloadMap`）与 Go `kinds_gen.go`/`decode_gen.go`（`Decode` 调用 `applyEventPayload`，不再手写字段抽取）；TUI 子状态拆分与 `protocol_test.go`。
+- **W7 完成**：删除重复 memory 壳与 Rust 死代码（`sidecar.rs` cron 死块/会话 sidecar）；`.dependency-cruiser.cjs` 方向规则全 error；`cargo clippy --lib -- -D warnings` ✅。
+- **测试基线（2.4.1 发版全绿）**：typecheck ✅；eslint(`--max-warnings=0`)+depcruise 680 modules 无违规 ✅；全量 vitest(unit+stateful) **298 files · 3570 passed · 6 skipped**（GUI 55 files / 641 passed）；coverage 60.74% stmt / 83.34% branch（GUI 纳入基数后）/ 84.51% func；Go `build`/`vet`/`test -count=1` + Rust `cargo check`/`clippy -D warnings` ✅；TUI 三探针 + Headless Chrome GUI E2E + Tauri debug 窗口 attach E2E ✅。
 
 ## 1. 审计结论
 
@@ -345,7 +348,7 @@
 - `server/sse/priority.ts` 表按 `Record<SseEventName, SseEventPriority>` 强类型标注——事件增删不同步直接编译失败。
 - 契约测试 `src/server/sse/sse-events-contract.unit.test.ts`：manifest 唯一性、生成 TS == priority 键集、生成 Go 常量一致、
   `protocol.go` 不再手写 Kind 常量。
-- 注：payload 字段的逐事件 schema 生成未做（Go 解析仍手写）；事件名契约已单一源化。**W6 主体完成**。
+- **后续已完成（2.4.0）**：payload 字段逐事件 schema 生成落地——`sse-events.json` 为 36 事件带字段级 schema（类型/必填/可空/嵌套/Go 字段映射），生成 `SseEventPayloadMap` 与 Go `decode_gen.go`（`protocol.go::Decode` 改为 `applyEventPayload`，移除手写字段抽取/`budgetField`/`nestedStrField`）；新增 `protocol_test.go` 与契约断言。
 
 ### 3.23 W5 续（exec 统一进 EnvironmentDriver）
 
@@ -355,8 +358,7 @@
 - `admin-api.handleEnvironmentExec` 去掉 vm/非-vm 分支，统一 `environmentExecDriverFor(entry).exec(...)`；
   清理 `vmGuestExec` import。
 - 测试：`driver.unit.test.ts` 增加非 VM exec 注入用例。
-- W5 现状：down / rm(VM) / exec 已驱动化；up（配方后处理分支）与 ps（跨源聚合 + 注入）保持原结构；
-  `GuestProvisioner` 相关逻辑已集中在 `vm-adopt.ts`（ssh/plink/keyscan/ensureKeyMaterial）。
+- **W5 收尾（已完成，见状态快照）**：`up` 配方后处理经 `EnvironmentDriver.up({ onStarted })` 注入；`ps` 四源聚合经 `EnvironmentDriver.ps()` + `defaultEnvironmentPsSources()`；`GuestProvisioner` 相关逻辑已集中在 `vm-adopt.ts`（ssh/plink/keyscan/ensureKeyMaterial）。
 
 ### 3.24 W6 续（优先级并入 Protocol 单一源）
 

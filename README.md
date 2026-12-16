@@ -7,7 +7,7 @@
   </picture>
 </p>
 
-**v2.4.0 · 安全研究领域的 agent harness：多环境协同、原生语义查询、环境融合、研究档案。**
+**v2.4.1 · 安全研究领域的 agent harness：多环境协同、原生语义查询、环境融合、研究档案。**
 
 [![Version](https://img.shields.io/github/v/tag/LielingAi/ZhiShi)](https://github.com/LielingAi/ZhiShi/tags)
 [![License](https://img.shields.io/badge/License-AGPL_3.0-blue.svg)](LICENSE)
@@ -15,15 +15,20 @@
 [![Node](https://img.shields.io/badge/Node-%3E%3D22.5-green.svg)]()
 [![Homepage](https://img.shields.io/badge/Homepage-zhishi.help-blue)](https://zhishi.help)
 
-> 📖 **新用户从这里开始：[使用指南](docs/user-guide.md)** —— 安装、选环境、配模型、TUI 操作、常见问题。
-> 📦 **安装（2.1 起唯一形态）**：
+> 📖 **新用户从这里开始：[使用指南](docs/user-guide.md)** —— 安装、选环境、配模型、GUI / TUI 操作、常见问题。
+>
+> 📦 **桌面 GUI（Tauri v2 + React，2.4 起恢复）**：
+> 从 **[Releases](https://github.com/LielingAi/ZhiShi/releases/latest)** 下载对应平台安装包（Windows NSIS / 便携 ZIP、macOS、Linux；以各版本 Release 附件为准）。
+> 开发态可 `npm install && npm run tauri:dev` 启动源码窗口（构建命令见下文「桌面 GUI」）。
+>
+> 📦 **TUI / CLI（npm 单文件包）**：
 >
 > ```bash
 > npm i -g https://github.com/LielingAi/ZhiShi/releases/latest/download/zhishi-latest.tgz
 > zhishi
 > ```
 >
-> 一个 tgz 内嵌 5 平台二进制；需要 Node ≥ 22.5。该链接始终指向最新版；历史版本见 [Releases](https://github.com/LielingAi/ZhiShi/releases)。
+> 一个 tgz 内嵌 5 平台 TUI/CLI 二进制，需要 Node ≥ 22.5（desktop GUI 是独立 Tauri 应用，不随 npm 包分发）；该链接始终指向最新版；历史版本见 [Releases](https://github.com/LielingAi/ZhiShi/releases)。
 
 > 以实战出发的**漏洞研究专用 harness**。
 
@@ -95,15 +100,25 @@ ZhiShi 是给安全研究员的工作台：二进制利用、渗透测试、白�
    跳 win 拿到 flag{ret2win_pwned_successfully}
 ```
 
-## 2.1 有什么新东西
+## 交互形态与 2.4 更新
 
-### TUI 成为唯一交互面
+### 桌面 GUI 与 TUI：双交互面，共用 sidecar
 
-GUI 主窗口已整体删除（`src/gui/**`，历史版本仍在 git 里）。交互面只剩一个用 Go + Bubble Tea 重写的全屏 TUI（`src/tui/`）：
+2.1 曾移除 GUI、让全屏 TUI 成为唯一交互面；**2.4 起恢复桌面 GUI**（`src/gui/`，以 v2.0.8 GUI 为基线 + 2.4 治理能力补齐），与 Go + Bubble Tea 的 TUI（`src/tui/`）和 `zhishi` CLI 并存，三者共用同一 sidecar / HTTP+SSE 协议。
+
+![zhishi 桌面 GUI：正门环境管理、会话与检查面板](assets/gui.png)
+
+桌面 GUI（Tauri v2 + React）主要能力：
+- **正门/环境**：环境列表与启停、Docker/VM/SSH 向导、引擎探测/安装、VM 模板构建、镜像管理、环境字段编辑、快照/回滚/推送/回收，文件上传/回收（远程模式）
+- **研究会话**：流式对话、工具块、thinking、图片附件（png/jpg/gif/webp ≤8MB）、`@` 引用、权限模式 `auto/fullAgency`、队列/纠偏、attach 交互终端（xterm + WebSocket pty）
+- **任务/循环**：任务中心（创建/派发/重跑/文档读写/状态流转/依赖/验收/归档删除）、auto loop 观察卡（详情/清理）、多环境锁定
+- **研究闭环**：研究档案（证据/反证/纠正、严重度/CVSS、研究简报靠得住/还缺什么/已排除的路）、决策/越界审批、报告 `/export` 结果模态与 `report.zip` 下载
+- **设置与治理**：模型（验 key/刷新目录/自定义供应商含 `serialToolCalls`）、工作区配置（按 workspacePath 的默认模型/权限/供应商）、情报、专家知识（历史/回滚/验证台账/编辑/晋升）、研究记录（蒸馏/域包自检/手工记录）、治理（线路对账/记忆/信任账本/Claims/权限令牌）、系统（状态/重载/通用配置/命令帮助）
 
 ![zhishi TUI：会话流、工具块折叠、输入板与状态行](assets/tui.png)
 
-- **会话流**：用户输入是块首，工具调用折叠成块（行数、exit code、`Alt+r` 展开/收起），结论聚合亮顶
+TUI 特点：
+- **会话流**：用户输入是块首，工具调用折叠成块（行数、exit code，`Alt+r` 展开/收起），结论聚合亮顶
 - **指令面**：`/` 开头直接跑 CLI 子命令（输出贴成块）；`Ctrl+K` 动作中心（搜索并执行动作，命令模板也在里面）；`@` 文件补全；`Ctrl+J` 换行（Windows Terminal；其他终端可用 `Alt+Enter`）
 - **观察与干预**：队列查看/撤销（`Alt+q`）、决策与越界回执（`Alt+d`）、任务详情与终止（`Alt+t`）、auto-run 观察与启动表单（`Alt+w`）、环境面板（`Alt+e`）、研究档案（`Alt+a`）、线管理（`Alt+l`）
 - **搜索**：`Ctrl+F` 跨会话 / 记忆 / 专家 / 情报；鼠标默认接管（滚轮 + 点块头），`F2` 或 `Alt+m` 释放给终端原生拖选
@@ -112,8 +127,9 @@ GUI 主窗口已整体删除（`src/gui/**`，历史版本仍在 git 里）。�
 ### 任务存储与调度下沉 sidecar
 
 - 任务从 Rust `CronTaskManager` 整体移交 Node sidecar（`src/server/task/`）：`tasks.jsonl` 存储层（启动崩溃恢复 + 自环审计）、读写路由、30s 轮询调度器（past-due 补偿、Ralph 退避）、per-invoke 工作区
-- `/cron/execute-sync` 与调度 tick 共用同一执行入口；**唯一 owner** 是硬约束，两端同时 tick 会让 token 翻倍、状态互踩。`ZHISHI_TASK_SCHEDULER=node|rust|off`，缺省 node
+- `/cron/execute-sync` 与调度 tick 共用同一执行入口；**唯一 owner** 是硬约束，两端同时 tick 会让 token 翻倍、状态互踩。`ZHISHI_TASK_SCHEDULER=node|off`，缺省 node（Rust 调度器已随 2.4 退场）
 - 任务在 A 环境、sidecar 起在 B 时不再错挂 B 的环境（per-invoke workspace）
+- 2.4 架构整改：任务/蒸馏单所有者、admin 路由清单化、线路绑定统一、SSE/聊天引擎/TUI 模块化、配置与协议单一源（SSE 事件与 payload schema 生成 TS/Go）、环境驱动统一、记忆核心直连
 
 ### npm 单文件安装
 
@@ -129,7 +145,11 @@ GUI 主窗口已整体删除（`src/gui/**`，历史版本仍在 git 里）。�
 
 ## 核心特性
 
-### 控制面：TUI（`zhishi`）
+### 控制面：桌面 GUI 与 TUI（`zhishi`）
+
+**桌面 GUI**（`npm run tauri:dev` / Tauri 安装包）是完整图形工作台：正门环境管理、研究对话、图片附件、权限切换、任务中心、auto loop 观察、研究档案/简报、决策审批、报告导出结果与 zip 下载、专家/情报/治理/系统配置、attach 终端；顶部菜单栏常驻 `⚙ 配置` 快速进入配置主入口。
+
+**TUI / CLI**（`zhishi`）保留终端原生工作流：
 
 - 正门选/建环境（docker 配方 / VM 配方 / 接入已有 / 手动 SSH）+ 本机发现登记/去重 + 台账治理
 - 块化会话流（输入=块首、结论聚合亮顶、thought/工具卡折叠、抽屉详情）+ 运行中输入即纠偏
@@ -139,14 +159,14 @@ GUI 主窗口已整体删除（`src/gui/**`，历史版本仍在 git 里）。�
 - **研究档案**（假设/证据/结论/未决问题随研究实时生长，行内纠正，档案锚↔流双向互跳；结论必须有证据支撑——finding 强制挂 V# 证据引用，证伪走 falsify/correct 留痕）
 - **auto loop agent**（目标式研究循环：启动表单任选环境/目标/预算/验收条件，运行期只观察，验收包人终审，达成自动出报告；**CLI 策略模式**——策略 YAML 唯一治理源，无人值守全程自主）
 - **历史线**（线清单/搜索/只读回看/载回续跑/重命名/置顶/归档/删除）
-- 一次性命令执行（`env_exec`）；交互终端从 2.2 起不再内置，直接用外部 SSH（TUI 只做研究编排）
+- 一次性命令执行（`env_exec`）；交互终端：GUI 内置 attach（xterm + WS pty），TUI 不内置终端（用外部 SSH，TUI 只做研究编排）
 - 越界动作模态（写宿主等四类，逐次问人，无「永远允许」）+ 后台任务状态栏可见（`⛁ fuzz · 跑着`）
 
 ### 团队协作：团队大脑（1.8.7）
 
-一个团队大脑（服务器上唯一的 sidecar）+ 远端客户端（TUI / CLI）——线、档案、claims、知识、蒸馏、环境全部集中在服务器上；成员机器上只保留宿主 shell 与自己的文件。
+一个团队大脑（服务器上唯一的 sidecar）+ 远端客户端（GUI / TUI / CLI）——线、档案、claims、知识、蒸馏、环境全部集中在服务器上；成员机器上只保留宿主 shell 与自己的文件。
 
-- **客户端远端模式**：`zhishi --server http://host:port --token …`（或 `ZHISHI_SERVER` / `ZHISHI_TOKEN`），TUI 与 CLI 同一入口
+- **客户端远端模式**：GUI 在「设置 → 连接」填服务器地址与 token；TUI/CLI 用 `zhishi --server http://host:port --token …`（或 `ZHISHI_SERVER` / `ZHISHI_TOKEN`）
 - **大脑**：`--host <内网地址>` 起 sidecar + `zhishi auth add/enable` 发 token（只存 SHA-256 哈希）；非回环地址未启用鉴权**拒绝启动**；角色三档（只读 / 操作员 / 审定人），100+ 路由逐条分类
 - **双线制**：私有线默认（owner 读写），共享线显式开（`zhishi line share/unshare <id>`）；多条线可同时跑 turn 互不阻塞（多引擎，空闲回收不丢历史）；SSE 按线分流
 - **身份贯穿**：档案纠正 / 专家审定 / claims / 研究留痕 / boundary 应答全部署名到具体的人
@@ -290,7 +310,7 @@ zhishi domain check binary     # 就绪自检
 - `--dependsOn <taskId,taskId>`：调度器只在前置任务 `done` 后放行；缺失/自依赖/成环在创建或更新时直接拒绝。
 - `zhishi task accept <taskId> --note "已核对报告"`：正式验收路径（`verifying → done`），记录验收人，并自动绑定该任务线最近一次报告的 `meta.json.artifactHash`（也可显式 `--artifactHash <64位hex>`）。
 
-## 从旧版本升级（1.x–2.0 桌面版 → 2.1）
+## 从旧版本升级（1.x–2.0 → 2.4）
 
 数据目录（Windows `C:\Users\<你>\.zhishi`）不会被覆盖：`config.json`、`tasks.jsonl`、SQLite 库格式均向后兼容。需要清理的是**旧桌面版留在系统里的三样东西**。
 
@@ -316,7 +336,11 @@ Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
   Select-Object ProcessId, CommandLine
 ```
 
-### 3. Node ≥ 22.5 是硬门槛
+### 3. 旧桌面版用户（2.0.8 → 2.4）
+
+2.4 恢复了桌面 GUI 并延续 `~/.zhishi` 数据目录（`config.json` / `tasks.jsonl` / SQLite 库向后兼容），升级新桌面版不需要清数据；下列 2.1 时代的清理项只针对仍残留的 1.x–2.0 旧 CLI shim / 旧进程。
+
+### 4. Node ≥ 22.5 是硬门槛
 
 npm 包内不含 `better-sqlite3`；Node 低于 22.5 时装得上、TUI 能起，但记忆库 / 专家库 / 情报库不可用（启动日志会报 SQLite 驱动不可用）。
 
@@ -330,16 +354,29 @@ where zhishi                             # 第一条应为 %APPDATA%\npm\zhishi.
 zhishi tui --probe                       # health / SSE / 首帧自检
 ```
 
-**团队模式**：先把团队大脑升到 2.1.0，再升成员机器。客户端连远端只探 `/health` 是否 2xx，**不比对版本**——顺序反了不会报错，而是任务面板等新路由 404。
+**团队模式**：先把团队大脑升到 2.4.x（含最新 GUI 的客户端服务同一套 sidecar 协议），再升成员机器。客户端连远端只探 `/health` 是否 2xx，**不比对版本**——顺序反了不会报错，而是任务面板等新路由 404。
 
 ## 编译与打包
 
 ```bash
+npm run build:gui           # React GUI → src/gui/dist（Tauri frontendDist）
 npm run build:server        # sidecar → src-tauri/resources/server-dist.js（ESM）
 npm run build:cli           # CLI → src-tauri/resources/cli/zhishi.js + zhishi.cmd
 npm run build:tsx-runtime   # 插件 TS 转译运行时 → src-tauri/resources/tsx-runtime/
 npm run sync:bundled-skills # 内置 skills 同步
 ```
+
+### 桌面 GUI（Tauri v2 + React）
+
+```bash
+npm install
+npm run tauri:dev           # 开发模式：Vite :5173 + sidecar + Tauri 调试窗口
+npm run build:gui           # 只构建前端产物
+npm run tauri:build         # 构建桌面安装包（NSIS/DMG/AppImage 取决于宿主）
+pwsh scripts/build/build_windows.ps1   # Windows 正式发行（NSIS + 便携 ZIP，含资源/预装）
+```
+
+GUI 需要 Node ≥ 22.5 与 Rust 工具链；Windows 还需 WebView2（Win10/11 通常自带）。GUI 与 TUI/CLI 共用 sidecar，`config.json` / 线 / 档案数据互通。
 
 ### TUI 二进制
 
@@ -364,7 +401,9 @@ node scripts/release/publish-npm.mjs                        # dry-run（--yes �
 ```mermaid
 flowchart LR
     U[研究员] <-->|TUI · Go/Bubble Tea| T[zhishi-tui]
-    T <-->|HTTP + SSE| S[Sidecar]
+    G[研究员] <-->|GUI · React / Tauri| W[zhishi 桌面窗口]
+    T <-->|HTTP + SSE + WS| S[Sidecar]
+    W <-->|HTTP + SSE + WS| S[Sidecar]
     S --> L[自研 loop 引擎]
     L --> M[LLM 供应商<br/>kimi / deepseek / …]
     L -->|env_exec / env_bg| E1[Docker 环境]
@@ -379,19 +418,21 @@ flowchart LR
 | 模块 | 位置 |
 |---|---|
 | TUI（Bubble Tea：会话流 / 面板 / 补全 / 附件） | `src/tui/` |
+| GUI（React + Vite + Tailwind：正门/环境 / 会话 / 任务 / 档案 / 专家 / 治理 / 系统配置 / attach 终端） | `src/gui/` |
 | 引擎（loop / 工具 / 边界 / 蒸馏 / code_query） | `src/server/loop/`、`src/server/memory/` |
 | 任务存储与调度（sidecar owner） | `src/server/task/`、`src/server/cron/` |
 | 环境层（探测 / 生命周期 / 纳管 / 台账 / 传输） | `src/server/environment/` |
 | admin API（sidecar HTTP 面） | `src/server/admin-api.ts`、`src/server/index.ts` |
 | CLI 统一入口（model/env/expert/term/auto-run/line/…） | `src/cli/zhishi.ts` |
-| 桌面壳（保留打包与 sidecar 生命周期；不再启动 Rust 调度器） | `src-tauri/` |
+| 桌面壳（Tauri v2：GUI 主窗口 + sidecar 生命周期 / 托盘 / Panel API / updater；不启动 Rust 调度器） | `src-tauri/` |
 | 内置环境类型 / 工具侧技能 / 域包 / 子代理 / 专家条目 | `bundled-environments/`、`bundled-skills/`、`bundled-domains/`、`bundled-agents/`、`bundled-expert/` |
 
 ## 验证状态
 
 | 项 | 状态 |
 |---|---|
-| 单元测试（2.1.0） | TypeScript **200 文件 / 2756 通过 / 6 跳过**；Go TUI `go test ./...` 5 包全绿；`tsc --noEmit` / `eslint --max-warnings=0` / depcruise 架构边界 |
+| 单元测试（2.4.x） | TypeScript **298 文件 / 3570 通过 / 6 跳过**（其中 GUI 55 文件 / 641 通过）；Go TUI `go test ./...` 5 包全绿；`tsc --noEmit` / `eslint --max-warnings=0` / depcruise 架构边界；Rust `cargo clippy --lib -- -D warnings` |
+| 桌面 GUI（2.4.x） | `npm run build:gui` Vite 构建通过；Headless Chrome/CDP 自动化：正门渲染、环境切换、图片附件、权限切换、任务创建/治理、Agent/系统/研究/专家/治理页签；Tauri debug 窗口与 attach 终端 E2E 通过 |
 | 活体回归 | `npm run smoke` 一键（真端点 + 真 VM，m1-m4 全链路）；产物级 smoke（打包产物跑关键路径） |
 | 活体 dogfood | ret2win 全程打通；三域实战验证（whitebox 埋雷审计全中 / pentest 全链拿 flag / ai-security 注入探针全拒）；cJSON 四轮 dogfood 实证 |
 | code_query E2E | joern 4.0.656 真链路三问重放全绿（净荷 9.5KB/9.5KB/2.4KB，时延 ~8s）+ 六处版本兼容钉正 |
@@ -404,7 +445,7 @@ flowchart LR
 
 | 文档 | 内容 |
 |---|---|
-| `docs/user-guide.md` | 使用指南（安装、选环境、配模型、TUI 操作、常见问题） |
+| `docs/user-guide.md` | 使用指南（安装、选环境、配模型、TUI 操作、常见问题；GUI 操作见本 README） |
 | `docs/roadmap.md` | 版本任务池（当前线：**2.2——记忆 / 验证 / 任务交付**；历史大版本见文件内台账） |
 | `docs/auto-run-policy.md` | auto loop 策略 YAML 文档（schema / 逐节语义 / 校验规则） |
 | `docs/auto-run-cli.md` | auto loop 命令行用法（命令 / 旗标 / 脚本模式 / 退出码） |
@@ -412,7 +453,7 @@ flowchart LR
 | `docs/expert-import-guide.md` | 专家知识导入指南；社区条目仓库：[ZhiShiExpertKnowledge](https://github.com/LielingAi/ZhiShiExpertKnowledge) |
 | `docs/design/multi-env-design.md` | 2.0 多环境设计稿（多环境可用/单环境专注；注视语义/xfer/台账） |
 | `docs/design/code-search-design.md` | code_query 语义查询设计稿（joern/CPG 工具化 + E2E 判据） |
-| `docs/design/gui-v4-*.md` | GUI 时代设计稿（2.1 起为历史记录，产品形态已切换为 TUI） |
+| `docs/design/gui-v4-*.md` | GUI 设计稿（部分为 2.1 前历史；2.4 起 GUI 以 v2.0.8 基线恢复并补齐 2.4 治理能力） |
 | `docs/design/` | 各版本设计与分析稿 |
 | `docs/spec/` | 长期契约与专项设计（产品设计 D1–D31、技术方案、交互契约、发行清单等） |
 | `CLAUDE.md` | 开发红线与命令（开发前先读） |

@@ -29,6 +29,7 @@ Tauri v2 在 Windows 上打包 `bundle.resources` 时会尊重 `.gitignore`。�
 
 - `server-dist.js`
 - `sqlite-runtime/`
+- `pty-runtime/`（2.4 GUI attach 终端：@lydell/node-pty）
 - `tsx-runtime/`
 - `nodejs/`
 - `shared/`
@@ -64,7 +65,7 @@ Tauri v2 在 Windows 上打包 `bundle.resources` 时会尊重 `.gitignore`。�
 可选参数：
 
 - `-SkipTypeCheck`：跳过 TypeScript 类型检查
-- `-SkipFrontend`：已废弃（前端 GUI 已删除，无窗口后台宿主形态；参数保留为 no-op 以兼容旧调用）
+- `-SkipFrontend`：兼容保留（2.4 起 GUI 已恢复，前端由 `tauri.conf.json` 的 `beforeBuildCommand` 构建；该开关当前不跳过 GUI 前端）
 - `-SkipPortable`：不生成便携 ZIP
 - `-SkipBundle`：只编译，不打包 NSIS
 - `-USBMode`：USB 离线模式，禁用自动更新并使用 `hooks-usb.nsh`
@@ -97,6 +98,7 @@ $exe = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/ZhiShi_1.0.0
 
 - [ ] `nodejs/`
 - [ ] `sqlite-runtime/`
+- [ ] `pty-runtime/`
 - [ ] `tsx-runtime/`
 - [ ] `cli/`
 - [ ] `shared/`

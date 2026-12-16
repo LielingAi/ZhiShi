@@ -1,11 +1,22 @@
 # Roadmap
 
-> 版本任务池。**当前线：2.0.x（多环境 + GUI OS 骨架——2.0.0/2.0.1/2.0.2 均已发版）**。
-> 简史：1.0.0 安全研究员版定型 → 1.1~1.3 能力/GUI 主线（TUI 退役）→ 1.4.x 研究档案 + auto loop → 1.5.0 触发权归人 → 1.6.x 战役原语 + Windows 配方 → 1.7.0 auto loop 策略治理 → 1.7.2 上下文压缩 → 1.8.2 CLI 自立 + 一机多 run → 1.8.7 团队大脑（双线制/角色三档/多引擎 P3b）→ 1.9.x 关键链路审计（1.9.9）+ code_query 语义查询（1.9.10）+ GUI v4 首批（1.9.11）→ **2.0.0 多环境**（环境面板/注视语义/xfer/台账/术语统一）→ **2.0.1 全链路审计修复批** → **2.0.2 任务假死/busy 安全切环境/档案锚线**。
+> 版本任务池。**当前线：2.4.x（桌面 GUI 恢复 + 架构整改 + 协议单一源；2.4.0 / 2.4.1 均已发版）**。
+> 简史：1.0.0 安全研究员版定型 → 1.1~1.3 能力/GUI 主线（TUI 退役）→ 1.4.x 研究档案 + auto loop → 1.5.0 触发权归人 → 1.6.x 战役原语 + Windows 配方 → 1.7.0 auto loop 策略治理 → 1.7.2 上下文压缩 → 1.8.2 CLI 自立 + 一机多 run → 1.8.7 团队大脑（双线制/角色三档/多引擎 P3b）→ 1.9.x 关键链路审计（1.9.9）+ code_query 语义查询（1.9.10）+ GUI v4 首批（1.9.11）→ **2.0.0 多环境**（环境面板/注视语义/xfer/台账/术语统一）→ **2.0.1 全链路审计修复批** → **2.0.2 任务假死/busy 安全切环境/档案锚线** → 2.1 TUI 唯一交互面 → 2.2.x 任务/记忆/验证/任务交付 → 2.3.0 会话隔离修复 → **2.4.0 架构整改（SSE/聊天/TUI 拆分 + 协议单一源）** → **2.4.1 桌面 GUI 恢复 + 2.4 GUI 缺口补齐**。
 > 记录在案：「引擎多实例」2026-08-27 曾随 2.0 范围砍单——后由 1.8.7 P3b 多引擎注册表落地，2.0.2 busy 安全切换后能力完整兑现（**原砍单记录作废**，保留备查）。
 > 讨论中（未拍板，见 `docs/design/audit-2026-10-18-os-readiness.md` §4）：OS 一梯队（线间通信/信号 + 统一命名空间）；团队方向冻结与否；AI 角色措辞正名。
 > 状态约定：`[ ]` 未开始 · `[~]` 进行中 · `[x]` 已完成。任务细节不写在这里——细节进对应设计文档。
-> **进行中（未发版）**：2.0.8 之后的产品形态切换——**GUI 退役、只保留 TUI**（Go + Bubble Tea，`src/tui/`），任务存储与调度已从 Rust 下沉到 Node sidecar（`src/server/task/`：存储/读写路由/调度器/执行器），Rust 侧调度启动已删除。剩余：TUI 的 M2b/3（attach + 历史回看、npm 打包）、`src-tauri` 归档、记忆子系统迭代。
+> **形态注记**：2.1 曾移除桌面 GUI、只保留 TUI；2.4 起恢复桌面 GUI（Tauri + React，`src/gui/`，v2.0.8 基线 + 2.4 缺口补齐），与 TUI/CLI 共用 sidecar 和 `~/.zhishi` 数据。
+
+---
+
+## 2.4.x —— 桌面 GUI 恢复 + 架构整改（[x] 2.4.0 / 2.4.1 已发版）
+
+- [x] **2.4.0 架构整改**（`docs/design/architecture-remediation-plan.md`）：任务/蒸馏单所有者、admin 路由清单化、线路绑定统一、SSE/聊天引擎/TUI 拆分、配置与协议单一源、环境驱动统一、记忆核心直连；删除 Rust 任务调度器与旧管理 API。
+- [x] **2.4.1 桌面 GUI 恢复 + 2.4 缺口补齐**：
+  - 恢复 `src/gui/`（React/Vite/Tailwind）与 Tauri 主窗口（`tauri.conf.json` frontendDist / window / `webview_cache` 版本化缓存）；恢复 attach 交互终端（term-pty + node-pty）。
+  - GUI 单测（55 文件）+ 全量 Vitest + Go + Rust clippy；Headless Chrome/CDP 自动化覆盖正门/环境切换/图片附件/权限切换/任务创建/治理页签/导出流程；Tauri debug 窗口 E2E。
+  - 2.4 缺口补齐：图片附件与权限模式、任务中心完整管理、环境工具链/字段编辑/镜像/文件传输、Agent（工作区配置）管理、专家编辑与研究事件晋升、研究蒸馏/域包自检/手工记录、信任事件/重置/导入、auto-run 详情/清理、`/sessions/new`、系统页 config/status/version/help/reload/readme-widget、报告 `/export` 结果模态与 zip 下载、档案简报与 severity/CVSS、模型目录刷新与 `serialToolCalls`。
+  - 修复：GUI 启动时环境列表竞态（`chat:init` 后刷新）；`/export` 对齐 2.2 去脱敏语义；Tauri dialog 插件版本锁定；README/CLAUDE/user-guide/roadmap/Windows 发布文档同步；版本 2.4.1。
 
 ---
 

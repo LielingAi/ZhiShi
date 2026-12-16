@@ -2,7 +2,7 @@
 
 
 
-安全研究员 harness（环境融合 / 原生工具 / 原生代码 / 研究档案），形态为 **TUI（`src/tui/`，Go + Bubble Tea，唯一交互面）+ `zhishi` CLI**——GUI 主窗口已于 2.1 删除（`src/gui/**` 仅存 git 历史；1.3.9–2.0 的 GUI 形态描述为历史）。核心 loop 自研（`src/server/loop/`，pi 底座；Claude Agent SDK 已随 D25 废弃删除）。任务存储与调度自 2.0.8 起归 sidecar（`src/server/task/`）。开源（AGPL-3.0），Conventional Commits，不提交敏感信息。
+安全研究员 harness（环境融合 / 原生工具 / 原生代码 / 研究档案），形态为 **桌面 GUI（`src/gui/`，Tauri v2 + React，2.4 起恢复）+ TUI（`src/tui/`，Go + Bubble Tea）+ `zhishi` CLI**，三者共用同一 sidecar 与 `~/.zhishi` 数据。2.1 曾移除 GUI、只保留 TUI；2.4.0 以 v2.0.8 GUI 为基线恢复窗口与前端，2.4.1 补齐 2.4 功能（图片附件/权限模式/任务中心/环境工具链/工作区配置/专家编辑/研究蒸馏/治理/系统配置/报告模态等）。核心 loop 自研（`src/server/loop/`，pi 底座；Claude Agent SDK 已随 D25 废弃删除）。任务存储与调度自 2.0.8 起归 sidecar（`src/server/task/`）。开源（AGPL-3.0），Conventional Commits，不提交敏感信息。
 
 
 
@@ -14,11 +14,11 @@
 
 |------|------|
 
-| 桌面宿主 | Tauri v2 (Rust)——**无窗口桌面壳**（2.1 起 GUI 主窗口已删）：sidecar Owner、Panel API（term / 端口发现）、Management API、托盘（打开会话/exit）、updater、统一日志、打包资源。`tauri.conf.json` 的 frontendDist 指向 `src-tauri/placeholder/` 占位页，`create: false` 不建窗口。已删：W6 减法（invoke_handler 全部 IPC 命令、SearchEngine（tantivy）、browser.rs、sse_proxy、global_shortcut、attachment_protocol、webview2_check、macos 窗框 hacks、workspace_files 命令层（path_safety 保留））+ 1.3.9 tui_launcher（TUI 退役随删）+ 2.1 GUI 全家（`src/gui/**` 仅存 git 历史） |
+| 桌面宿主 | Tauri v2 (Rust)——**GUI 主窗口 + sidecar 壳（2.4 恢复）**：React `src/gui/dist`（`frontendDist`，`label=main` 窗口 `create:false` 由 `lib.rs` setup 经 `WebviewWindowBuilder::from_config` 创建 + `webview_cache` 版本化 WebView2 数据目录）、sidecar Owner、Panel API（term / 端口发现 / 管理面代理）、托盘（打开会话/exit）、updater、统一日志、打包资源（含 `pty-runtime` / `relay.cjs` / `sqlite-runtime`）。历史：W6 减法删除了 SearchEngine（tantivy）、browser.rs、sse_proxy、global_shortcut、attachment_protocol、webview2_check、macos 窗框 hacks、workspace_files 命令层（path_safety 保留）；2.1 曾删 GUI 全家，2.4 恢复 `get_sidecar_port` IPC/dialog 插件与 `src/gui/**` |
 
 | 后端 | Node.js ≥22 + 自研 loop（`src/server/loop/`，pi 底座钉版；单例 Sidecar，会话按环境分线；1.8.7 P3b 起引擎按线并存——per-line busy/steering/abort + 空闲回收，「当前线」per-actor，本机单 actor 语义不变） |
 
-| 通信 | TUI/CLI ↔ Sidecar 直连 HTTP+SSE+WS（127.0.0.1）；Rust panel_api 代理 term/管理面（reqwest via `local_http` 模块）；远端模式（团队大脑）走内建回环中继 `remote_relay` + `resources/relay.cjs`（等价 ssh -L 的哑 TCP 管道，绕浏览器混合内容/CORS 双闸，见 `docs/design/2.0.3-remote-relay.md`） |
+| 通信 | GUI/TUI/CLI ↔ Sidecar 直连 HTTP+SSE+WS（127.0.0.1；GUI 由 `get_sidecar_port`/localStorage 解析端口，SSE 带线过滤，attach 终端走 `/api/admin/environment/term` WS）；Rust panel_api 代理 term/管理面（reqwest via `local_http` 模块）；远端模式（团队大脑）走内建回环中继 `remote_relay` + `resources/relay.cjs`（等价 ssh -L 的哑 TCP 管道，绕浏览器混合内容/CORS 双闸，见 `docs/design/2.0.3-remote-relay.md`） |
 
 | 运行时 | 单一 Node.js ≥22（Sidecar / MCP Server / CLI），内置于应用包 |
 
@@ -36,11 +36,11 @@
 
 - `src/cli/` — `zhishi` CLI（同步到 `~/.zhishi/bin/`），产品能力的统一入口
 
-- `src/gui/` — 已于 2.1 整体删除（仅存 git 历史）。当前无 GUI 产物；交互面是 `src/tui/` + `zhishi` CLI。
+- `src/gui/` — 桌面 GUI（2.4 恢复：v2.0.8 React/Vite/Tailwind 基线 + 2.4 功能补齐）。正门环境管理、研究会话（图片附件/权限模式/attach）、任务中心、auto loop 观察、研究档案/简报、设置（模型/工作区配置/情报/专家/研究/治理/系统）与报告结果模态；测试在 `src/gui/src/**/*.test.ts`（model/client，55 文件）。2.1 曾删除，历史见 git。
 
 - `src/shared/` — 共享类型（server / cli 等消费）
 
-- `src-tauri/` — Tauri Rust 层（无窗口桌面壳 + sidecar 生命周期；`tauri.conf.json` 的 frontendDist 指向 `src-tauri/placeholder/` 占位页）
+- `src-tauri/` — Tauri Rust 层（2.4 起恢复 GUI 主窗口 + sidecar 生命周期；`tauri.conf.json` 的 `frontendDist` 指向 `../src/gui/dist`，`beforeBuildCommand` 先构建 `build:gui` 再构建 server/cli；`webview_cache.rs` 版本化 WebView2 缓存）
 
 - `bundled-skills/` — 4 个工具侧技能（agent-browser / download-anything / range-ops / zhishi-cli）：随包分发的脚本/模板/文档，启动时同步到 `~/.zhishi/skills/` 并软链到 `.claude/skills` 供外部 CLI 发现；原生 pi loop 的技能注入层已于 1.5.1 删除，方法论类知识已迁 `expert.db`
 
@@ -260,7 +260,7 @@ Agents 同步触发 `schedulePreWarm()`（500ms 防抖），Model 同步**不**�
 - 1.8.7 P3b 双线制：行键加归属段 = `${规范化workspace}::${owner|shared}::${环境键}`（读 = 私有键 → 共享键 → 旧两段式键回读，R3；写只写新格式）。线的 owner/shared 元数据在 `~/.zhishi/line-ownership.json`（`src/server/loop/line-ownership.ts`）；归属未知旧线的文档化缺省 = 全员可读、operator+ 可写（权限矩阵 `src/server/auth/line-access.ts`）。`line/share` + `line/unshare`（`src/server/loop/line-admin.ts`）转共享/转回私有并重挂映射行归属段。
 - 联动：`environment/select` busy 前置闸（先于落盘，「响应进行中，先 Esc 停止再切换环境」）→ 落盘 → `switchEnvSession` 切线（有映射接线/无映射开新线/同环境幂等；旧线先回填映射防丢）。新线的映射写盘点在 `ensureSessionBound` 绑定之后——映射永不指向无绑定的线。
 - 启动恢复 env-aware：引擎 `restorePiSession` + TUI 会话恢复都按「当前选定环境」接线；「按全 workspace 最新 meta 接线」旧语义已废除（分线下最新多半是别的环境的线）。`resetPiChat` 同步清当前环境键的映射（防旧历史复活）。cron（1.2.6 批次 B 起）走 `invokePiSession` 独立 invoke 通道——不切引擎线、不进 steering/队列，按任务 meta 的 loopSessionId 解析目标线（无绑定当场愈合开线），读该线历史跑完续存回同一条线（文件锁串行化）；仅无 sessionId 的兜底分支跟随引擎当前线。
-- 交互正门：**TUI（`src/tui/`，Go + Bubble Tea，2.1 起唯一交互面）+ `zhishi` CLI**。GUI 主窗口已于 2.1 删除；attach 终端为 xterm + WS pty 双模式。
+- 交互正门：**桌面 GUI（`src/gui/`，Tauri v2 + React，2.4 恢复）+ TUI（`src/tui/`，Go + Bubble Tea）+ `zhishi` CLI**，共用 sidecar 与 `~/.zhishi` 数据。attach 终端：GUI 内置（xterm + WS pty，`src/server/loop/term-pty.ts`）；TUI 不内置终端用外部 SSH。
 
 
 
@@ -462,7 +462,7 @@ W6 减法：内嵌浏览器（`browser.rs` + panel_api `/browser/*` 路由 + `zh
 
 npm install                       # 依赖安装（v0.2.0+ 统一 npm）
 
-npm start                         # 别名 npm run server（sidecar 直接启动需 --agent-dir，见下；原 npm run dev / dev:web / build:web 已随 GUI 删除）
+npm start                         # 别名 npm run server（sidecar 直接启动需 --agent-dir，见下）
 
 node --import tsx/esm src/server/index.ts --agent-dir <dir>   # sidecar（--agent-dir 必填；dev 态可用系统 node——tsx loader）
 
@@ -470,13 +470,17 @@ node --import tsx/esm src/server/index.ts --agent-dir <dir>   # sidecar（--agen
 # node:sqlite 优先，不随 Node 换 ABI；better-sqlite3 只在 Node < 22.5 兜底（启动日志说明）。
 src-tauri/resources/nodejs/node.exe src-tauri/resources/server-dist.js --agent-dir <dir> --port <port>
 
-node --import tsx/esm src/cli/zhishi.ts                        # 交互式 TUI（2.1 起唯一交互面；非 TTY 打印帮助）
+node --import tsx/esm src/cli/zhishi.ts                        # 交互式 TUI（非 TTY 打印帮助；GUI 使用 npm run tauri:dev）
 node --import tsx/esm src/cli/zhishi.ts agent <subcommand>     # 管理子代理（list/show/enable/disable/...）
 
 node scripts/build/npm-package.mjs                # 装配 npm 包到 dist/npm（当前平台 TUI 二进制）
 node scripts/build/npm-package.mjs --all-platforms --pack   # 发版：5 平台二进制 + tgz
 
-npm run tauri:dev                 # Tauri 无窗口桌面壳开发模式（sidecar；frontendDist=placeholder，无 vite HMR）
+npm run build:gui                 # React GUI → src/gui/dist（Tauri frontendDist）
+npm run dev:gui                   # Vite GUI 开发服（:5173，配合手起 sidecar）
+npm run tauri:dev                 # Tauri 开发模式（GUI 主窗口 + Vite HMR + sidecar）
+npm run tauri:build               # 构建桌面安装包（Windows 正式流程：scripts/build/build_windows.ps1）
+npm run gen:sse-events            # sse-events.json → Go kinds/decode + TS payload 类型
 
 ./scripts/dev/build_dev.sh        # Debug 构建
 
@@ -500,13 +504,9 @@ npm run coverage                  # 覆盖率报告（不设硬阈值，看改�
 
 
 
-**本机环境**：node 不在 PATH，使用 `/d/ZhiShi/nodejs`（如 `/d/ZhiShi/nodejs/npm run typecheck`）。
+**本机环境**：默认使用 PATH 中的 `node`/`npm`（Node ≥ 22.5）与 Rust 工具链；如环境缺失可显式指向本地安装目录。
 
-
-
-**已知遗留（安全研究员版转型后待补验）**：
-
-- 本机无 Rust 工具链，`cargo check` / `clippy` 未跑——src-tauri 大量改动（lib.rs、management_api.rs、task*.rs、sidecar.rs、commands.rs、cli.rs、i18n.rs、search/mod.rs）待补验；`Cargo.lock` 未 regenerate（转型删除了 4 个 crate：tokio-tungstenite / prost / pulldown-cmark / futures）。
+**当前验证基线（2.4.1）**：`npm test` 298 文件 / 3570 通过 / 6 跳过（含 GUI 55 文件 / 641 通过）；`npm run typecheck` / `eslint --max-warnings=0` / `lint:deps` 干净；`npm run build:gui` / `build:server` / `build:cli` 通过；Go TUI `go build/vet/test -count=1 ./...` 全绿；Rust `cargo check` / `cargo clippy --lib -- -D warnings` 通过；TUI 探针与 Headless Chrome GUI E2E 通过。Cargo.toml / Cargo.lock / tauri.conf / constants / README 版本由 `npm version` 同步。
 
 
 
@@ -514,7 +514,7 @@ npm run coverage                  # 覆盖率报告（不设硬阈值，看改�
 
 
 
-测试用 Vitest，拆两个 project（见 `vitest.config.ts`）：`unit`（纯逻辑，node env，并行 forks，秒级，含 `src/shared/**` 的 `*.test.ts`、server 侧 `*.unit.test.ts`）+ `stateful`（singleFork 串行，其余 `src/server/**/*.test.ts`，触碰模块级全局/端口/真实引擎）。Rust 测试走 `cargo test`（独立，`npm test` 不碰）。GUI 时代的 `dom` 池（jsdom / `*.test.tsx`）已随 renderer 删除。
+测试用 Vitest，拆两个 project + GUI 测试（见 `vitest.config.ts`）：`unit`（纯逻辑，node env，并行 forks，秒级，含 `src/shared/**` 的 `*.test.ts`、server 侧 `*.unit.test.ts`）+ `stateful`（singleFork 串行，其余 `src/server/**/*.test.ts`，触碰模块级全局/端口/真实引擎）；`src/gui/**/*.test.ts`（2.4 恢复的 GUI 模型/客户端测试，55 文件）同样由 `npm test` 执行。Rust 测试走 `cargo test`（独立，`npm test` 不碰）；GUI 浏览器端到端用 Headless Chrome/CDP 验证（非 jsdom 池）。
 
 
 
@@ -558,7 +558,7 @@ CI（`.github/workflows/test.yml`）在 PR + push 到 `dev/*`/`main` 时自动�
 
 - **Commit message 写什么**：diff 已经说清「改了什么」，message 别重复它，专心写「为什么」——为什么要改、为什么这么改而不用那个更显然的办法、有哪些后人不能踩的坑。它是写给半年后来翻这段历史的人（或 AI）看的，不是写给此刻的自己。内容必须和真正提交的代码一致，别写没做、或后来又改掉的事。长短随改动而定：错别字一行就够，微妙的 bug、架构取舍值得写一段。别写 `fix`、`update`、`wip` 这种等于没写的，也别一次提交里混进好几件不相干的事。
 
-- **发布流程**：先更新 CHANGELOG.md → `npm version` → 构建单包 → 上传 Release（**必须同时把同一 tgz 以 `zhishi-latest.tgz` 别名上传**，README 的安装链接依赖它）→ push tag。**触及 VM（vmrun / Hyper-V / vm-lifecycle）时**先跑 `scripts/dev/vm-smoke.ps1 -Strict`（Windows，VMware + Hyper-V 各一次）或 `scripts/dev/vm-smoke.sh --strict`（Linux/macOS）——只读探测，不启动 VM。
+- **发布流程**：先更新 CHANGELOG.md 及 README/CLAUDE/user-guide/roadmap 等受影响文档 → `npm version` → 构建 TUI/CLI 单包（`npm run build:gui` / `node scripts/build/npm-package.mjs --bundle --pack`）与桌面 GUI 安装包（Windows `scripts/build/build_windows.ps1`，当前本机产物 `ZhiShi_<版本>_x64-setup.exe` + 便携 ZIP）→ 上传 Release（**TUI/CLI 必须同时把同一 tgz 以 `zhishi-latest.tgz` 别名上传；桌面 GUI 的 README 安装链接直接指向 Releases，安装包需上传 NSIS/便携 ZIP**）→ push tag。**触及 VM（vmrun / Hyper-V / vm-lifecycle）时**先跑 `scripts/dev/vm-smoke.ps1 -Strict`（Windows，VMware + Hyper-V 各一次）或 `scripts/dev/vm-smoke.sh --strict`（Linux/macOS）——只读探测，不启动 VM。
 
 
 
@@ -624,7 +624,7 @@ Team Hub 服务端（`zhishi-hub/`）从未随本仓库分发，且已被确认�
 
 
 
-**（2026-08-27 追记：1.3.9 起 TUI 退役、1.4.0 GUI 正式发版——本节成稿时的「CLI + agent 全屏 TUI，无窗口」形态一度演进为「GUI 主窗口 + CLI」；下列删除清单仍为事实，形态描述为历史。2026 当前版 2.x 已再次反转：GUI 主窗口删除、TUI 回归唯一交互面，见文件首段。）**
+**（2026-08-27 追记：1.3.9 起 TUI 退役、1.4.0 GUI 正式发版——本节成稿时的「CLI + agent 全屏 TUI，无窗口」形态一度演进为「GUI 主窗口 + CLI」；下列删除清单仍为事实，形态描述为历史。2026 当前版 2.x 曾于 2.1 删除 GUI、只保留 TUI；**2.4 起恢复桌面 GUI（`src/gui/` + Tauri 主窗口）并与 TUI/CLI 双形态并存，见文件首段**；2026-12-14 拍板的架构整改 W0.5–W7 已完成。）**
 
 产品形态从「桌面 GUI 应用」转为 **CLI（`zhishi` 命令）+ agent 全屏 TUI，无窗口**，方向为安全研究员。以下能力已删除；代码或存档文档中如出现相关描述，均为历史残留：
 

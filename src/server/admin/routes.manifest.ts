@@ -76,6 +76,8 @@ export const ADMIN_ROUTES = [
   { name: 'environment/extract-file', role: 'operator', handler: 'handleEnvironmentExtractFile' },
   { name: 'environment/select', role: 'operator', handler: 'handleEnvironmentSelect' },
   { name: 'environment/current', role: 'readonly', handler: 'handleEnvironmentCurrent' },
+  // WS upgrade 端点（/api/admin/environment/term?env=...），实际由 term-pty 过闸；此处登记角色用于 ACL 聚合。
+  { name: 'environment/term', role: 'operator', special: true },
   // 2.0-M1/M2/M3 路由：auth/roles.ts 尚未登记，当前 effective ACL = DEFAULT_ADMIN_ROLE(reviewer)。
   // 保持行为不变先按 reviewer 迁入；是否放宽到 operator/readonly 属安全评审事项，不在本次架构迁移内。
   { name: 'environment/merge', role: 'reviewer', handler: 'handleEnvironmentMerge' },

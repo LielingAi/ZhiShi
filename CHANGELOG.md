@@ -18,6 +18,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-16
+
+> **桌面 GUI 恢复 + 2.4 GUI 缺口补齐**：2.1 删除的桌面 GUI 以 v2.0.8 为基线恢复（Tauri v2 + React），补齐 2.4 服务端/TUI 已有能力，并修复启动竞态与旧语义残留。
+
+### Added
+- **桌面 GUI 恢复**：恢复 `src/gui/**`（React/Vite/Tailwind/xterm/react-markdown 等 144 文件）、Tauri `main` 窗口（`frontendDist=../src/gui/dist`、`create:false` 由 `lib.rs` 创建、`webview_cache` 版本化 WebView2 缓存）、`build:gui` / `dev:gui` 脚本与前端依赖；恢复 attach 交互终端（`term-pty.ts` + `@lydell/node-pty` + `/api/admin/environment/term` WS + 路由角色登记 + Windows 构建预装 `pty-runtime`）；恢复 `get_sidecar_port` 与 dialog 插件。
+- **会话能力对齐 TUI**：输入区图片附件（png/jpg/gif/webp ≤8MB、最多 8 张、支持粘贴/缩略图/移除，`/chat/send` 携带 `images`）；权限模式 `auto` / `fullAgency` 切换并随消息发送 `permissionMode`（localStorage 持久化）。
+- **任务中心完整化**：新建任务（直接创建/对齐线创建，执行模式/cron/interval/依赖/模型覆盖）；任务治理模态（`task/read-doc|write-doc|update|update-status|append-session`）；行内派发/重跑/文档/归档/二次确认删除，保留验收（`task/accept`）。
+- **环境管理补齐**：环境工具链模态（`environment/engines` 探测、`environment/install` 安装 docker/hyperv/msvc/sdk/windbg、`environment/build` VM 模板构建、`environment/image-remove` 镜像移除、环境文件上传 `/api/files/upload` 与回收 `environment/extract-file` + `/refs/:id`）；ssh/vm 编辑字段（`environment/set`）。
+- **设置与治理补齐**：新增/扩展页签——模型刷新目录（`model/refresh`）与自定义供应商 `serialToolCalls`；「工作区配置」页签（原 Agent 文案更名，`agent/list|show|enable|disable|set`，明确为 `config.json agents[]` 而非 AI 子代理）；专家编辑（`expert/update`）与研究事件晋升（`expert/promote-prefill`）；研究记录（`research/log`、`research/distilled`、`distill/run`、`domain/check`）；治理（`trust/event|reset|import`、`claims/read`）；系统页（`status`/`version`/`help`/`reload`、通用 `config/get|set`、`readme/widget`）；历史线 `＋ 新线`（`/sessions/new`）；auto-run 终态详情（`auto-run/show`）与清理（`auto-run/clear`）。
+- **报告/档案增强**：`/export` 结果模态展示结构化回执 + `report.zip` 下载；档案 finding 展示严重度/CVSS/资产/影响/修复建议；研究简报（靠得住 / 还缺什么 / 已排除的路）。
+- **文档与发布**：README 更新为桌面 GUI + TUI/CLI 双形态（GUI 安装直接指向 Releases）；同步 CLAUDE.md、docs/user-guide.md、docs/roadmap.md、docs/spec/windows-release-build.md、docs/design/architecture-remediation-plan.md；新增 `assets/gui.png` 展示。
+
+### Changed
+- 顶部菜单栏新增 `⚙ 配置` 主入口按钮（`openSettingsTab('model')`）；设置页导航 `Agent` 更名「工作区配置」，文案明确与 AI 子代理区分。
+- `/export` 对齐 2.2 语义：取消脱敏导出，不再发送/展示 `sanitize`（旧 `/export sanitize` 兼容并提示语义已取消）。
+- `@tauri-apps/plugin-dialog` 锁定 2.7.2 与 Rust `tauri-plugin-dialog 2.7.2` 对齐，消除 Tauri 版本告警；`Cargo.lock` 补齐 2.4.x 版本号。
+- 恢复的 GUI 测试/构建接入：`npm test` 纳入 `src/gui/**/*.test.ts`（55 文件 641 用例）；`npm run build:gui` 进入 Tauri `beforeBuildCommand`。
+
+### Fixed
+- **GUI 启动环境列表为空**：Tauri 端口文件早于 sidecar deferred init 就绪时首轮 `refreshSidebar()` 撞 503 且 `Promise.allSettled` 静默吞错；现于 `chat:init` 后再次刷新环境列表，真实数据 10 个环境正常显示。
+- 修复 `toolReadme` 请求路由（`readme/widget`）、研究任务类型选项改为共享 `RESEARCH_TASK_KINDS/OUTCOMES/BUG_CLASSES`；`reconcile`/记忆提醒展示补齐服务端字段。
+
+### Tests
+- `npm test`：**298 files / 3570 passed / 6 skipped / 0 failed**（GUI 55 files / 641 passed）。
+- `npm run typecheck`、`npm run lint`（eslint `--max-warnings=0` + depcruise 680 modules 无违规）、`npm run build:gui`、Go `build/vet/test -count=1`、Rust `cargo check`/`clippy --lib -- -D warnings` 全绿。
+- 自动 TUI 探针（`--probe` / `--probe-overlays` / `--probe-m2b` + line reconcile）通过；自动 GUI Headless Chrome/CDP E2E 覆盖正门/环境切换、图片附件、权限切换、环境工具链、任务创建/文档、Agent/系统/研究/专家/治理页签、导出模态；Tauri debug 窗口 attach 终端 E2E（cmd.exe 正常输出）通过。
+
 ## [2.4.0] - 2026-12-16
 
 > **架构整改与协议单一源**：任务调度/蒸馏单所有者、管理面与聊天引擎/SSE/TUI 模块化拆分、环境驱动统一、SSE payload 字段 schema 生成（TS 类型 + Go 解码），全部保持既有外部行为。

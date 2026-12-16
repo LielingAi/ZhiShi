@@ -1,7 +1,7 @@
 # zhishi 使用指南
 
 > 面向研究员的使用手册。从这里开始：安装 → 选环境 → 配模型 → 开始研究。
-> 版本：v1.1.5。命令以本文为准；设计细节看 `docs/` 下的技术文档。
+> 版本：v2.4.1（桌面 GUI + TUI/CLI 双形态）。命令以本文为准；设计细节看 `docs/` 下的技术文档。
 
 ---
 
@@ -11,7 +11,7 @@
 2. [第一次使用：正门与环境](#2-第一次使用正门与环境)
 3. [环境管理](#3-环境管理)
 4. [模型配置](#4-模型配置)
-5. [GUI 操作](#5-gui-操作)
+5. [交互操作（桌面 GUI 与 TUI）](#5-交互操作桌面-gui-与-tui)
 6. [引擎能力：工具面](#6-引擎能力工具面)
 7. [情报检索](#7-情报检索)
 8. [研究留痕与记忆](#8-研究留痕与记忆)
@@ -21,38 +21,34 @@
 
 ---
 
-> **2.1 形态变更**：GUI 主窗口已删除，交互面只剩 TUI（`zhishi` 裸命令）。本文
-> §5「GUI 操作」及安装章节里的桌面安装器描述均已过时，待整体重写；命令与业务
-> 口径（环境 / 模型 / 记忆 / 团队）仍然有效。
+> **2.4.1 形态**：桌面 GUI（Tauri v2 + React，`src/gui/`）已于 2.4 恢复并补齐 2.4 功能；与 TUI（`zhishi` 裸命令，Go + Bubble Tea）和 CLI 并存，共用同一 sidecar 与 `~/.zhishi` 数据。2.1 曾短暂移除 GUI 并只保留 TUI，历史桌面安装描述自 2.4.1 起重新有效。
 
 ## 1. 安装与启动
 
-### npm（2.1 起的方式）
+### 桌面 GUI（2.4.1 起，推荐日常使用）
+
+- 到 [GitHub Releases](https://github.com/LielingAi/ZhiShi/releases/latest) 下载对应平台桌面安装包（Windows NSIS / 便携 ZIP、macOS、Linux；以 Release 附件为准）。
+- Windows 安装后点击桌面图标即打开 GUI 主窗口；`zhishi` CLI 落在 `~/.zhishi/bin` 并注册进用户 PATH（新开终端生效）；Tauri 壳在后台负责 sidecar 生命周期。
+- GUI 启动后正门选环境 → 顶部 `⚙ 配置` 进入设置（模型 / 工作区配置 / 情报 / 专家知识 / 深入研究 / 治理 / 系统）。
+- 研发态：`npm install && npm run tauri:dev`（Vite :5173 + sidecar + 调试窗口）；打包 `npm run tauri:build` 或 Windows `./scripts/build/build_windows.ps1`。
+
+### TUI / CLI（npm 单文件包）
 
 ```bash
-npm i -g @lielingai/zhishi     # 需要 Node >= 22.5（SQLite 驱动依赖 node:sqlite）
+npm i -g https://github.com/LielingAi/ZhiShi/releases/latest/download/zhishi-latest.tgz
 zhishi                          # 进 TUI（首次会自动拉起本地 sidecar）
 zhishi --help                   # 子命令（环境 / 任务 / 专家 / 团队……）
 ```
 
-- 平台 TUI 二进制走 optionalDependencies（`@lielingai/zhishi-tui-<platform>-<arch>`），
-  装不上的平台会在启动时明确提示，并给出 `ZHISHI_TUI_BIN` 覆盖方式。
-- sidecar 与内置资源（skill / subagent / 域清单 / 专家种子 / 环境配方）都随主包分发，
-  单机开箱可用；`npm i -g` 后不需要另装 Tauri 桌面应用。
+- 需要 Node ≥ 22.5（SQLite 驱动优先 `node:sqlite`）；单文件 tgz 内嵌 Windows / macOS / Linux 5 平台 TUI/CLI 二进制，不包含桌面 GUI。
+- sidecar 与内置资源（skill / subagent / 域清单 / 专家种子 / 环境配方）都随包分发，单机开箱可用。
 - **TUI 里输入 `/` 开头 = 直接跑 CLI 子命令**（输出贴成一个块）：
   `/model list`、`/model set-key deepseek sk-xxx`、`/env add --kind ssh …`、`/help`。
   动作中心 `Ctrl+K` 里动作可以直接执行（环境 / 任务 / 报告…），命令模板同样可搜，选中只填入输入框。
 
-### 发行包（Windows，1.x–2.0 历史形态）
-
-- 到 [GitHub Releases](https://github.com/LielingAi/ZhiShi/releases/latest) 下载 `ZhiShi_<版本>_x64-setup.exe`（NSIS）安装，或便携 ZIP 解压即用。
-- **安装后 `zhishi` 命令直接可用**（1.2.10 起）：安装器把 CLI 落到 `~/.zhishi/bin` 并注册进用户 PATH——新开一个终端就能敲 `zhishi --version`、`zhishi expert list` 等（已开着的终端要重开才刷新 PATH）。
-- **安装后点击桌面图标即打开 GUI 主窗口**；开机自启不会弹窗。托盘的「打开会话」菜单/左键、任务栏再点图标同样聚焦 GUI 窗口（1.3.9 起三入口统一）。
-- `zhishi` 命令在应用启动时自动同步到 `~/.zhishi/bin/`。Tauri 壳在后台负责引擎（sidecar）生命周期，无需手动起服务。
-
 ### 源码运行（开发态）
 
-要求 Node.js ≥ 22：
+要求 Node.js ≥ 22.5 与 Rust 工具链（构建桌面 GUI 时）：
 
 ```bash
 npm install
@@ -89,7 +85,7 @@ GUI 打开**正门**（全幅启动台）——有环境时启动直接回昨天
 
 - **登记**：新建向导「手动 SSH」的**密码引用 passwordRef** 填 `env:变量名`（如 `env:CAM01_PW`）；CLI 等价：`zhishi env add --kind ssh --id cam01 --host 192.168.1.50 --user admin --password-ref env:CAM01_PW`。与 keyPath 同给时**密钥优先**（passwordRef 被忽略）。
 - **供值**（执行机 = 跑 zhishi 的那台；团队模式 = 大脑服务器）：一是执行机的环境变量；二是集中维护 `<数据目录>/secrets.env`（`KEY=VALUE` 每行一个，建议 `chmod 600`）——sidecar 启动自动加载，同名真实环境变量优先。多台设备 = 每行一个变量、条目各指各的。
-- **能力边界**（v1）：命令执行（`env_exec` / 环境内一次性执行 / 探测补装）全可用；**文件传输（put/get/extract）暂不支持**；内置终端 attach 已于 2.2 移除，交互终端请直接用外部 SSH——会给出明确错误而不是挂起，需要时先给条目配 keyPath（可用 `zhishi env add --password` 现场推一次公钥自动配置）。
+- **能力边界**（v1）：命令执行（`env_exec` / 环境内一次性执行 / 探测补装）全可用；**文件传输（put/get/extract）暂不支持**；交互终端：桌面 GUI 内置 attach（xterm + WS pty，2.4 恢复），TUI 不内置终端请直接用外部 SSH。需要时先给条目配 keyPath（可用 `zhishi env add --password` 现场推一次公钥自动配置）。
 - **手动接入 SSH 主机**：host / 用户 + 凭据（密钥路径**或**一次登录密码）+ 端口/配方绑定。1.6.5 起缺密钥时可用**密码引导**：现场输入一次登录密码（不落盘），自动生成密钥对并推进公钥——「一次密码，永久密钥」。断网 Windows VM 同样支持（vmrun 客户机通道）。
 
 **多环境**（2.0）：底栏环境 chip（`● 当前环境 ·N ▾`）点开**环境面板**——一行一环境：状态 / **在干什么**（auto loop 任务与状态、战役状态）/ **最近完成**；点行即切。**任务跑切环境不打断**（2.0.2：引擎按线各跑各的，原任务原地跑完，auto loop 收口有全局回执）。跨环境传文件：`/xfer 源环境:路径 目标环境:路径`（一条命令）。
@@ -168,12 +164,31 @@ zhishi model set-default deepseek deepseek-v4-pro   # 设置默认模型
 ### GUI 配置（不用退出去）
 
 - 状态栏点模型名 → 切换模型（只显示已配置供应商）
-- 设置页 → 模型：key 隐藏输入、默认模型、验证
+- 设置 → 模型：key 隐藏输入、默认模型、验证、刷新目录（`model/refresh`）、自定义供应商（含 `serialToolCalls`）
 - 主力供应商配额耗尽（如 403）时，另一家已配 key 的供应商随时可切——模型可换，harness 不变。
 
 ---
 
-## 5. GUI 操作
+## 5. 交互操作（桌面 GUI 与 TUI）
+
+### 桌面 GUI（2.4.1）
+
+- **正门与环境**：环境卡片（运行中 / 已停止 / 本机已有）点击切入；行尾 `⋯` 支持启动/停止/重建/重置/编辑字段/重命名/删除；环境栏 `🛠` 提供引擎探测/安装、VM 模板构建、镜像移除、环境文件上传/回收；`＋ 新建环境` 四步向导。
+- **研究会话**：流式对话、工具块、thinking、`@` 引用、`🖼 图片` 附件（png/jpg/gif/webp ≤8MB，支持粘贴）、权限模式 `auto/fullAgency` 切换、队列/纠偏、`/` 斜杠命令与 `Ctrl+K` 命令中枢、attach 交互终端（`/attach`）。
+- **任务与循环**：侧栏「任务」→ `＋` 新建（直接创建/由对齐线创建、执行模式、依赖、模型覆盖）；行内派发/重跑/文档/归档/删除/验收；任务治理弹窗支持 `task.md`/`verify.md` 读写、状态流转、属性更新、关联线；`⚡ auto loop` 观察卡含详情/清理记录。
+- **研究闭环**：研究档案（假设/证据/结论/未决问题、严重度/CVSS、研究简报：靠得住/还缺什么/已排除的路）、决策/越界审批、报告 `/export` 结果模态与 `report.zip` 下载。
+- **设置与治理（顶部 `⚙ 配置` 主入口）**：
+  - 模型：验 key、刷新目录、自定义供应商（含 `serialToolCalls`）
+  - 工作区配置：按 `workspacePath` 匹配的默认模型/权限/供应商（config.json `agents[]`，不是 AI 子代理）
+  - 情报 / 专家知识（新增/导入/编辑/历史回滚/验证台账）
+  - 研究记录：研究事件列表、晋升专家、蒸馏摘要、手动蒸馏、域包自检、手工记录
+  - 治理：线路对账、记忆检索/提醒、信任账本事件/重置/导入、Claims、权限令牌、鉴权开关
+  - 系统：状态/版本/命令帮助/重载定义、通用 `config/get|set` JSON 编辑、`readme/widget` 文档
+- **历史线**：`＋ 新线`（`/sessions/new`）、搜索、只读回看、载回续跑、重命名、置顶、归档、删除。
+
+### TUI 操作（`zhishi`）
+
+以下斜杠命令、快捷键与面板为 TUI 口径；GUI 也支持其中 `/` 命令与 `Ctrl+K` 命令中枢（具体以 GUI 命令面板为准）。
 
 ### 斜杠命令
 

@@ -48,7 +48,7 @@ describe('admin 路由分类（每档代表）', () => {
   });
 
   it('操作员档', () => {
-    for (const r of ['environment/up', 'environment/exec', 'environment/extract-file', 'archive/resolve', 'config/set', 'task/run', 'auto-run/start', 'claim/forget', 'distill/run', 'intel/update', 'term/open', 'line/share', 'reload']) {
+    for (const r of ['environment/up', 'environment/exec', 'environment/extract-file', 'environment/term', 'archive/resolve', 'config/set', 'task/run', 'auto-run/start', 'claim/forget', 'distill/run', 'intel/update', 'term/open', 'line/share', 'reload']) {
       expect(requiredRoleFor(`/api/admin/${r}`, 'POST'), r).toBe('operator');
     }
   });
