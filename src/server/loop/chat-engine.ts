@@ -66,44 +66,62 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
 
 import type { AgentMessage, AgentTool } from '@earendil-works/pi-agent-core';
 import { isContextOverflow } from '@earendil-works/pi-ai';
-import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
+import type { TextContent } from '@earendil-works/pi-ai';
 
-import { computeContextUsage } from '../../shared/contextUsage';
 import type { EnvironmentEntry } from '../../shared/config-types';
 import type { ImagePayload } from '../../shared/types/image';
 import type { SystemInitInfo } from '../../shared/types/system';
-import { broadcast, __setLineLiveProbe } from '../sse';
-import { sendLog } from '../logger';
-import { envTagForEntry, findEnvironmentEntry, listEnvironmentsWithBuiltin } from '../environment/registry';
+import { broadcast } from '../sse';
+import { findEnvironmentEntry, listEnvironmentsWithBuiltin } from '../environment/registry';
 import { execInEnvironment } from './env-exec';
-import { maybeStartCampaign, type CampaignRuntimeDeps } from './campaign-runtime';
-import {
-  getWorkspaceSelection,
-  getWorkspaceSelectionRecord,
-  loadSelectionStore,
-  HOST_SELECTION,
-} from '../environment/selection';
+import type { CampaignRuntimeDeps } from './campaign-runtime';
+import { HOST_SELECTION } from '../environment/selection';
 import {
   envKeyForSelection,
   findEnvKeyForLoopSession,
   getEnvSessionLine,
   loadEnvSessionsMap,
   normalizeWorkspaceKey,
-  removeEnvSessionLine,
-  setEnvSessionLine,
-  SHARED_LINE_SEGMENT,
 } from '../environment/env-sessions';
+import {
+  bindLine,
+  claimLineOwner,
+  removeLineMapping,
+  resolveBoundLine,
+} from '../line/line-registry';
+import {
+  envEntryForEnvKey,
+  resolveInvokeLineEnvFor,
+  resolveInvokeWorkspace,
+  resolveSessionEnvAnchor,
+  resolveSessionEnvKey,
+} from '../line/session-env';
+import {
+  INTERRUPTED_TURN_NOTE,
+  PI_NO_PROVIDER_ERROR,
+  isInterruptedTurnNote,
+  sameMessageContent,
+} from './chat-helpers';
+export { chatSendErrorStatus, INTERRUPTED_TURN_NOTE, PI_NO_PROVIDER_ERROR } from './chat-helpers';
+import { EngineRegistry, type LineAddress } from './engine-registry';
+import { QueueController } from './queue-controller';
+import { assemblePiSystemPrompt } from './prompt-assembler';
+import { buildTurnStack } from './turn-tools';
+import { drainBgNotes as drainBgNotesFrom } from './turn-notes';
+import { recordGapEvents as writeGapEvents } from './turn-gaps';
+import { persistSystemPromptRecord, persistTrajectory } from './turn-persist';
+import { TurnRunner, type TurnHost } from './turn-runner';
+import { reapBgOnLifecyclePoint } from './bg-lifecycle';
+import { SERIAL_TOOL_CALL_RULE } from './turn-constants';
+export { EMPTY_TURN_CONTINUE_LIMIT, EMPTY_TURN_CONTINUE_TEXT, SERIAL_TOOL_CALL_RULE } from './turn-constants';
 // 1.8.7 P3b 双线制：线的归属元数据（owner/shared；persist/reset 的归属段
 // 判定源；store 本体在 loop/line-ownership.ts）。
-import { ensureLineOwner, getLineOwnership } from './line-ownership';
-import { loadDistilledMemoryForPrompt } from '../memory/distill';
-import { distilledEntryIds, noteInjectedMemory, researchMemoryEntryIds } from '../memory/recall-injection';
-import { buildSystemPromptAppend, type InteractionScenario } from '../system-prompt';
-import { collectResearchMemory, collectSecurityCapabilities, resolveSessionDomain, type SecurityCapabilitiesData } from '../system-prompt-security';
+
+import type { InteractionScenario } from '../system-prompt';
+import { collectSecurityCapabilities, resolveSessionDomain, type SecurityCapabilitiesData } from '../system-prompt-security';
 import type { ResearchTaskKind } from '../../shared/research-kinds';
 import { loadConfig } from '../utils/admin-config';
 import {
@@ -118,50 +136,37 @@ import type { ProviderEnv } from '../agent-session';
 import { getInteractionScenario, setActiveSessionId } from '../agent-session';
 
 import { makeBoundaryHook } from './boundary';
-import { makeWindowTransform, WINDOW_OVERFLOW_RETRY_RATIO, WORKING_MEMORY_TARGET_RATIO } from './window-transform';
-import { buildArchiveCheckpointLine } from './archive-discipline';
+import { makeWindowTransform, WINDOW_OVERFLOW_RETRY_RATIO } from './window-transform';
 import { estimateMessagesTokens } from 'zhishi-loop-core/context-manager';
 import { runLoop } from 'zhishi-loop-core/loop';
 import { makeOutputGuardHook } from 'zhishi-loop-core/output-guard';
-import { clearRecallPins, getRecallPins, pinRecallLines } from './recall-pins';
-import { createRecallTool, RECALL_TOOL_NAME } from './recall';
+import { clearRecallPins, getRecallPins } from './recall-pins';
+import { RECALL_TOOL_NAME } from './recall';
 import { parseChatRefs, resolveChatRefs } from './refs';
-import { firePostTurnTitleHook } from '../turn-hooks';
 import { resolveLoopModel, resolveLoopModelFromEnv, type LoopModelResolution } from './pi-provider';
 import {
   appendLoopMessages,
-  appendLoopSystemPrompt,
-  defaultLoopSessionDir,
   loadLoopSession,
-  loopSessionFile,
-  loopSystemPromptHash,
   markLoopSessionCompacted,
   newLoopSessionId,
   truncateLoopSession,
   forkLoopSession,
-  type LoopSessionSystemPromptRecord,
 } from 'zhishi-loop-core/session';
-import { mapLoopEventToSse, toolResultText, type SseOut } from 'zhishi-loop-core/sse-adapter';
-import { createDelegateTaskTool, DELEGATE_TASK_TOOL_NAME } from './subagent';
-import { createEnvBgTool, createEnvExecTool, createResearchLogTool, createArchiveTool, ENV_EXEC_TOOL_NAME, RESEARCH_LOG_TOOL_NAME, RESEARCH_ARCHIVE_TOOL_NAME } from './tools';
-import { createCodeQueryTool, CODE_QUERY_TOOL_NAME } from './code-query';
-import { loadArchive, type ArchiveSnapshot } from './archive';
-import { loadTaskState, renderDeadEndNudge } from './task-state';
+import { DELEGATE_TASK_TOOL_NAME } from './subagent';
+import { ENV_EXEC_TOOL_NAME, RESEARCH_LOG_TOOL_NAME, RESEARCH_ARCHIVE_TOOL_NAME } from './tools';
+import { CODE_QUERY_TOOL_NAME } from './code-query';
 import { emitTurnMetrics, type PromptSectionMetric } from './turn-metrics';
 import { nowMs, elapsedMs } from '../utils/perf-trace';
-import { collectExpertInjection, lastUserTextOf } from './expert-inject';
-import { createIntelSearchTool, INTEL_SEARCH_TOOL_NAME } from './intel';
-import { createExpertDraftTool, createExpertSearchTool, EXPERT_DRAFT_TOOL_NAME, EXPERT_SEARCH_TOOL_NAME } from './expert';
-import { createDecisionTool, formatDecisionInjectionContent, REQUEST_DECISION_TOOL_NAME, type DecisionMeta } from './decision';
-import { createDeclareCompletionTool, DECLARE_COMPLETION_TOOL_NAME } from './declare-completion';
+import { INTEL_SEARCH_TOOL_NAME } from './intel';
+import { EXPERT_DRAFT_TOOL_NAME, EXPERT_SEARCH_TOOL_NAME } from './expert';
+import { formatDecisionInjectionContent, REQUEST_DECISION_TOOL_NAME, type DecisionMeta } from './decision';
+import { DECLARE_COMPLETION_TOOL_NAME } from './declare-completion';
 import { buildLoopWireMessages } from './wire-replay';
-import { ENV_BG_TOOL_NAME, envBgReap } from './bg-exec';
-import { getBgRegistry, initBgRegistry } from './bg-registry';
-import { reapAllBgProcesses } from './bg-reap';
-import { filterAgentsByDomain, loadBundledAgents } from '../agents/bundled-agents';
+import { ENV_BG_TOOL_NAME } from './bg-exec';
+import { initBgRegistry } from './bg-registry';
 // 1.8.7 P2 身份贯穿：turn 起跑人捕获（send 时抓请求 actor，起跑时按线登记；
 // turn 内产物——决策/纠正/claims/research 事件/boundary ask——按起跑人署名）。
-import { currentActor, originatorForSession, setTurnOriginator, type Actor } from '../auth/actor';
+import { currentActor, setTurnOriginator, type Actor } from '../auth/actor';
 // 1.8.7 P5 团队大脑——环境占用登记（turn 起跑/收尾；in-memory，警告不阻断）。
 import { claimEnv, releaseEnv, type OccupancyToken } from '../environment/occupancy';
 
@@ -169,7 +174,7 @@ import { claimEnv, releaseEnv, type OccupancyToken } from '../environment/occupa
 // Types(原 module state 段的接口 + Send 段接口,class 语法要求上移至此)
 // ---------------------------------------------------------------------------
 
-interface MessageWire {
+export interface MessageWire {
   id: string;
   role: 'user' | 'assistant' | 'tool';
   content: string;
@@ -234,280 +239,22 @@ export interface PiSendResult {
 // 纯函数(不碰引擎实例状态,1.1.7 ② 收拢时留在 class 外)
 // ---------------------------------------------------------------------------
 
-/** 配置缺失类发送错误(缺 provider 定义/API key)——/chat/send 据此区分 400。 */
-export const PI_NO_PROVIDER_ERROR = '无可用的 provider/model(pi 引擎):缺 provider 定义或 API key';
-
-/**
- * /chat/send 错误文本 → HTTP 状态码(1.3.10 C2):配置类错误(无可用的
- * provider/model)是请求方配置问题 → 400;其余保持 429(既有限流语义,
- * 客户端按 429 退避)。
- */
-export function chatSendErrorStatus(error: string): number {
-  return error === PI_NO_PROVIDER_ERROR ? 400 : 429;
-}
-
-// ---------------------------------------------------------------------------
 // 轨迹完整性(单机/团队同规):起跑即落盘 + 中断注记 + 写失败可见
 // ---------------------------------------------------------------------------
 
-/**
- * 中断轮次的系统注记(⟦⟧ 与 session.ts 的截断注记同一惯例)。恢复/重放
- * 装载时,若最后一条持久化消息是没有 assistant 跟随的 user 消息(进程
- * 被杀/掉电——起跑即落盘的 user 在,模型响应没来得及写),追加本条注记,
- * 让模型与人都看得到「这轮断过」;user role 落盘(持久化只收标准 role,
- * 与空产出续跑的「[系统] …」合成消息同——诚实不伪装)。
- */
-export const INTERRUPTED_TURN_NOTE =
-  '⟦系统注记：上一轮中断——进程停止或会话被杀，上一条用户消息的模型响应未写入⟧';
-
-/** 判注记本身(幂等依据:尾部已是注记 → 不再追加)。 */
-function isInterruptedTurnNote(m: AgentMessage): boolean {
-  const content = (m as { content?: unknown }).content;
-  return m.role === 'user' && typeof content === 'string' && content.startsWith('⟦系统注记：上一轮中断');
-}
-
-/**
- * 消息内容相等（起跑落盘与收尾去重共用）。
- *
- * 结构化浅比较，避免对含图片块或大文本块的消息做两次 `JSON.stringify`
- * （长跑会话每条 user 消息去重都是 O(n) 序列化，累积开销不可忽视）。
- *   - string 直比；
- *   - 数组逐块比对：先 length，再 type，再 text / (data+mimeType)。
- * 形状异常（非 string 非数组）时回退 `JSON.stringify`，保证语义不变。
- */
-function sameMessageContent(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a === 'string' || typeof b === 'string') return a === b;
-  if (!Array.isArray(a) || !Array.isArray(b)) {
-    // 非预期形状：回退序列化比较，保证不丢语义。
-    return JSON.stringify(a) === JSON.stringify(b);
-  }
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i] as { type?: string; text?: string; data?: string; mimeType?: string };
-    const y = b[i] as { type?: string; text?: string; data?: string; mimeType?: string };
-    if (!x || !y || x.type !== y.type) return false;
-    if (x.type === 'text') {
-      if (x.text !== y.text) return false;
-    } else if (x.type === 'image') {
-      if (x.data !== y.data || x.mimeType !== y.mimeType) return false;
-    } else {
-      // 未知块类型：回退序列化比较该块。
-      if (JSON.stringify(x) !== JSON.stringify(y)) return false;
-    }
-  }
-  return true;
-}
-
-/**
- * 轨迹持久化(带一次短退避重试):写失败不再静默吞——重试仍败则 sendLog
- * warn(GUI 日志面板/log history/统一日志文件三路可见,带线 id 与错误)。
- * 返回是否最终成功(调用方据此决定收尾去重:起跑写失败则不去重——宁可
- * 文件里重复一条 user,也不丢用户消息)。
- */
-async function persistTrajectory(
-  sessionId: string,
-  messages: AgentMessage[],
-  meta: { model?: string; providerId?: string; tokenCalibration?: number } | undefined,
-  label: string,
-): Promise<boolean> {
-  let lastErr: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await appendLoopMessages(sessionId, messages, meta);
-      return true;
-    } catch (err) {
-      lastErr = err;
-      if (attempt === 0) await new Promise((r) => setTimeout(r, 200));
-    }
-  }
-  const errText = lastErr instanceof Error ? lastErr.message : String(lastErr);
-  sendLog('warn', `[pi-engine] 轨迹持久化失败(${label},重试一次后仍失败) line=${sessionId}: ${errText}`);
-  return false;
-}
-
-/**
- * 系统提示落盘(轨迹完整性):记录模型当轮实际看到的完整系统提示,先于
- * 本批消息写入(pos = 当轮 user 消息之前的下标)。hash 与当轮起跑装载的
- * 文件快照末条记录相同 → 不变不写(快路径;appendLoopSystemPrompt 锁内
- * 还会对文件真相再核一遍,并发写者/别的进程兜底)。写纪律与
- * persistTrajectory 同:一次短退避重试,仍败 sendLog warn 不静默。
- */
-async function persistSystemPromptRecord(
-  sessionId: string,
-  content: string,
-  knownRecords: LoopSessionSystemPromptRecord[] | undefined,
-  pos: number,
-): Promise<boolean> {
-  const hash = loopSystemPromptHash(content);
-  const lastKnown = knownRecords?.[knownRecords.length - 1];
-  if (lastKnown?.hash === hash) return false;
-  let lastErr: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await appendLoopSystemPrompt(sessionId, content, { pos });
-      return true;
-    } catch (err) {
-      lastErr = err;
-      if (attempt === 0) await new Promise((r) => setTimeout(r, 200));
-    }
-  }
-  const errText = lastErr instanceof Error ? lastErr.message : String(lastErr);
-  sendLog('warn', `[pi-engine] 系统提示落盘失败(重试一次后仍失败) line=${sessionId}: ${errText}`);
-  return false;
-}
-
-// ---------------------------------------------------------------------------
 // Env anchoring(工作区环境选定 → 环境条目)
 // ---------------------------------------------------------------------------
 
-/** 当前工作区选定的环境条目;host 选定/无选定/条目缺失 → null(不注册工具)。
- *  1.7.8：查清单含内置本机条目——选定 local 解析出条目 → 注册 env_exec /
- *  env_bg 等执行工具（原 HOST_SELECTION「host 不注册工具」语义转正给
- *  local；显式 host 选定仍走 null 不注册）。 */
-export function resolveSessionEnv(dir: string): EnvironmentEntry | null {
-  const store = loadSelectionStore();
-  const findEntry = (d: string): EnvironmentEntry | null => {
-    const selection = getWorkspaceSelection(store, d);
-    if (selection.kind !== 'env') return null;
-    return findEnvironmentEntry(listEnvironmentsWithBuiltin(loadConfig()), selection.id) ?? null;
-  };
-  const entry = findEntry(dir);
-  if (entry) return entry;
-  // Windows 路径写法漂移:sidecar 的 agentDir 经 path.resolve 是反斜杠,
-  // TUI/CLI 选定落盘可能是正斜杠(或反之)。两种形态都要查——且不只是
-  // 「无选定」时:选定指向已删除条目(悬空)同样要回退到另一形态,否则
-  // 活体实测的坑:反斜杠形态选了已拆除的 vmware-fuzz.vmx,正斜杠形态的
-  // pwn-vm 永远轮不到,工具集退化成只剩 research_log。
-  const alt = dir.includes('/') ? dir.replace(/\//g, '\\') : dir.replace(/\\/g, '/');
-  if (alt === dir) return null;
-  return findEntry(alt);
-}
+// W4：环境解析已抽到 line/session-env.ts；re-export 保持既有 import 面。
+export {
+  envEntryForEnvKey,
+  resolveInvokeLineEnvFor,
+  resolveInvokeWorkspace,
+  resolveSessionEnv,
+  resolveSessionEnvAnchor,
+  resolveSessionEnvKey,
+} from '../line/session-env';
 
-/**
- * S6：invoke 线的环境锚解析（原 `ChatEngine#resolveInvokeLineEnv`，抽成模块级
- * 纯函数以便 characterization 测试）。审查 #1 的语义原样保留：
- *   - 目标线已在 env-sessions 映射里挂过环境键 → 按该键解析（映射即线的环境锚，
- *     战役介入 / cron 跨线 invoke 不再吃全局选择）
- *   - 无映射（全新一次性线）→ 回落**该工作区**的环境选定
- *   - 映射命中但条目已删 / 键为 host → null（线锚如此，不拿全局选择顶替）
- *
- * `workspace` 由调用方给（S6 起 invoke 可传 per-invoke workspace）；老调用方
- * 传引擎 agentDir 时与抽出前逐字节等价。
- */
-export function resolveInvokeLineEnvFor(
-  workspace: string,
-  loopSessionId?: string,
-): EnvironmentEntry | null {
-  if (loopSessionId) {
-    const lineKey = findEnvKeyForLoopSession(loadEnvSessionsMap(), workspace, loopSessionId);
-    if (lineKey) return envEntryForEnvKey(lineKey);
-  }
-  return resolveSessionEnv(workspace);
-}
-
-/**
- * S6：per-invoke 工作区选择。
- *   - 未传 / 空串 / 纯空白 → `agentDir`（**交互线与老调用方逐字节不变**）
- *   - 传了 → trim 后作为本 invoke 的工作区
- */
-export function resolveInvokeWorkspace(requested: string | undefined, agentDir: string): string {
-  const trimmed = typeof requested === 'string' ? requested.trim() : '';
-  return trimmed === '' ? agentDir : trimmed;
-}
-
-/** 当前工作区选定对应的环境分线键(1.1.6 #4)。与 resolveSessionEnv 同一
- *  双形态兜底(无记录/env 条目悬空 → 回退另一斜杠形态),两形态都落空 → host。 */
-export function resolveSessionEnvKey(dir: string): string {
-  const store = loadSelectionStore();
-  const keyFor = (d: string): string | null => {
-    const record = getWorkspaceSelectionRecord(store, d);
-    if (!record) return null; // 该形态无记录 → 回退另一形态
-    const selection = record.selection;
-    // env 选定但条目已删(悬空)→ 回退另一形态,与 resolveSessionEnv 同坑
-    // （内置 local 条目随 listEnvironmentsWithBuiltin 在场,不判悬空）
-    if (selection.kind === 'env' && !findEnvironmentEntry(listEnvironmentsWithBuiltin(loadConfig()), selection.id)) {
-      return null;
-    }
-    return envKeyForSelection(selection);
-  };
-  const key = keyFor(dir);
-  if (key !== null) return key;
-  const alt = dir.includes('/') ? dir.replace(/\//g, '\\') : dir.replace(/\\/g, '/');
-  if (alt === dir) return envKeyForSelection(HOST_SELECTION);
-  return keyFor(alt) ?? envKeyForSelection(HOST_SELECTION);
-}
-
-/** 环境分线键 → 环境条目(执行现场口径)。`env:<id>` 命中清单(含内置
- *  local)→ 条目;host/recipe 键或条目已删 → null(与 resolveSessionEnv
- *  同语义:recipe/host 选定本就不注册执行工具)。
- *  与 resolveSessionEnv 的差异(刻意,审查 #1):不读工作区全局选择——
- *  选择只用于选线/创线(restore/switchEnvSession 把它变成 currentEnvKey);
- *  执行期(turn/invoke/refs)一律从线已绑定的键解析,另一条线的 select
- *  不能覆盖本线的执行现场。 */
-export function envEntryForEnvKey(envKey: string): EnvironmentEntry | null {
-  if (!envKey.startsWith('env:')) return null;
-  return findEnvironmentEntry(listEnvironmentsWithBuiltin(loadConfig()), envKey.slice('env:'.length)) ?? null;
-}
-
-/**
- * 当前工作区的环境锚(1.3.2 任务二 #2)——chat:init payload 的 environment
- * 字段数据源,GUI 重连时免 environment/current 绕行。与 resolveSessionEnv
- * 同一双形态兜底。host 选定(未锚定)→ null。
- *   - env 选定 → { kind:'env', id: 条目 id, name: 条目名, type: 环境类型 }
- *   - recipe 选定 → { kind:'recipe', id: 实例 id, name: 实例 id, type: 配方 id }
- */
-export function resolveSessionEnvAnchor(dir: string): {
-  kind: 'env' | 'recipe';
-  id: string;
-  name: string;
-  type: string;
-} | null {
-  const store = loadSelectionStore();
-  const pick = (d: string): ReturnType<typeof resolveSessionEnvAnchor> => {
-    const selection = getWorkspaceSelection(store, d);
-    if (selection.kind === 'env') {
-      const entry = findEnvironmentEntry(listEnvironmentsWithBuiltin(loadConfig()), selection.id);
-      return entry
-        ? { kind: 'env', id: entry.id, name: entry.name ?? entry.id, type: entry.kind }
-        : null;
-    }
-    if (selection.kind === 'recipe') {
-      return { kind: 'recipe', id: selection.instanceId, name: selection.instanceId, type: selection.name };
-    }
-    return null;
-  };
-  const primary = pick(dir);
-  if (primary) return primary;
-  const alt = dir.includes('/') ? dir.replace(/\//g, '\\') : dir.replace(/\\/g, '/');
-  if (alt === dir) return null;
-  return pick(alt);
-}
-
-/**
- * 基座身份段:pi 引擎自己的身份 + env_exec 教学 + 当前锚定环境(动态拼,
- * 模型要知道自己在哪)。完整系统提示 = 基座段 + buildSystemPromptAppend
- * 输出,见 assemblePiSystemPrompt。
- */
-const PI_SYSTEM_PROMPT =
-  '你是安全研究助手,工作在选定的研究环境(隔离 VM/SSH 主机)里。' +
-  '查/改环境内的事实必须用 env_exec——命令在环境内部执行,不是宿主机;不要猜测环境事实。' +
-  '无法执行的请求(边界规则拦截)如实告知用户。';
-
-/**
- * 串行工具调用追加段(provider.serialToolCalls 为真时拼进系统提示)。
- *
- * 由来(2026-11-05 实机):freebuf-tapi 这类聚合网关把 OpenAI 请求转成
- * Anthropic 上游时,对「一条 assistant 消息里并发多个 tool_call」只配对
- * 第一个 tool_result,其余报 400 `tool_use ids were found without
- * tool_result blocks`。实测同一请求 8 次里 1~2 次命中坏节点;而把并行调用
- * 拆成多条串行消息反而更糟(2/6 通过)——合成 assistant 消息缺 thinking
- * 签名,上游直接拒。所以从源头掐:提示模型一次只调一个工具(实测并发率
- * 2/6 → 0/6),消息结构原样不动。
- */
-export const SERIAL_TOOL_CALL_RULE =
-  '工具调用规则:一次只发起一个工具调用,拿到结果后再决定下一步;' +
-  '绝不在同一条消息里并发多个工具调用(本端点不支持)。';
 
 /**
  * 溢出重试的强制压缩预算(1.2.7 活体实测修正):0.25 × 窗口。初版用 0
@@ -517,28 +264,6 @@ export const SERIAL_TOOL_CALL_RULE =
  */
 // 1.7.2：FORCE_COMPACTION_RATIO 已随段级压缩退役删除——溢出兜底重试
 // 改走窗口置换的收紧预算（window-transform.ts WINDOW_OVERFLOW_RETRY_RATIO）。
-
-/** 1.6.9 #1：空产出 turn 的自动续跑上限（连续 1 次仍空 → 停止并升级；
- *  1.6.10：2 → 1——reasoning 模型的 thinking-only 回合合法存在，多续一次
- *  就多一次被点燃长文的机会）。 */
-export const EMPTY_TURN_CONTINUE_LIMIT = 1;
-/** 续跑提示文本（合成 user 消息——气泡可见，诚实不伪装）。
- *  1.6.10：只喊「继续」——绝不索要总结（1.6.9 的「请明确给出结论总结」
- *  会把 thinking 型模型点燃成数万 token 的长篇，实机回归）。 */
-export const EMPTY_TURN_CONTINUE_TEXT =
-  '[系统] 上一回合没有任何可见产出（输出可能全耗在思考或被截断）。请继续未完成的工作——不要写总结，该干什么干什么。';
-
-/** 基座段:静态身份 + 当前锚定环境的明确信息(env id/kind/address)。 */
-function buildBaseSystemPrompt(env: EnvironmentEntry | null): string {
-  if (!env) {
-    return PI_SYSTEM_PROMPT +
-      '当前未锚定研究环境(host 选定):本会话没有 env_exec 工具,涉及环境内事实时请用户先锚定环境。';
-  }
-  const locator = env.address ?? env.host ?? env.container ?? env.vmName ?? '';
-  return PI_SYSTEM_PROMPT +
-    `当前锚定环境:${envTagForEntry(env)}(id=${env.id}, kind=${env.kind}${locator ? `, address=${locator}` : ''})` +
-    '——env_exec 的命令就在这个环境里执行。';
-}
 
 /**
  * 当前会话的交互场景。cron 心跳等显式设置的全局场景(agent-session
@@ -555,43 +280,6 @@ function resolvePiScenario(): InteractionScenario {
 // ---------------------------------------------------------------------------
 // Phase 3 — bg 进程回收挂载点(turn 结束 / 会话 reset)
 // ---------------------------------------------------------------------------
-
-/**
- * 回收登记表里全部 bg 进程(turn 结束 / 会话 reset 两处挂载)。
- * 决策性质、潜在问题与后续方向见 bg-reap.ts 模块头注释(暂定决策底稿)。
- * 这里是薄包装:把真实依赖(登记表单例 / config 环境解析 / envBgReap /
- * SSE 广播)接进可注入的 reapAllBgProcesses——编排本体在 bg-reap.ts 里
- * 被单测钉死,本函数只剩接线,不另测。
- *
- * broadcast 开关:invoke 通道(headless)传 false——回收照做(杀进程/清
- * 登记不变),但 chat:bg-finished 不广播(契约:headless 不往客户端发
- * 事件,与 buildTurnStack 的 broadcastEvents=false 同口径)。
- *
- * 1.6.0 ownerSessionId:turn-end 传调用方线 id,只回收该线发起的 bg
- * (交互线 turn 结束不杀 auto-run invoke 线的 bg,反之亦然);reset 不传
- * = 全收(会话清场语义不变)。
- */
-async function reapBgOnLifecyclePoint(
-  reason: 'turn-end' | 'reset',
-  opts: { broadcast?: boolean; ownerSessionId?: string } = {},
-): Promise<void> {
-  const registry = getBgRegistry();
-  if (!registry) return;
-  // 1.7.8：含内置本机条目——local 线上起的 bg 进程回收时按 id 找得到条目。
-  const envList = listEnvironmentsWithBuiltin(loadConfig());
-  const doBroadcast = opts.broadcast ?? true;
-  await reapAllBgProcesses({
-    registry,
-    findEnv: (envId) => findEnvironmentEntry(envList, envId) ?? null,
-    reap: (entry, tag, pid) => envBgReap(entry, tag, pid),
-    onFinished: (tag, status) => {
-      if (doBroadcast) broadcast('chat:bg-finished', { tag, status });
-    },
-    onWarn: (msg) => console.warn(`[pi-engine] ${msg}`),
-    onLog: (msg) => console.log(`[pi-engine] ${msg}(${reason})`),
-    ...(opts.ownerSessionId ? { ownerSessionId: opts.ownerSessionId } : {}),
-  });
-}
 
 /** 某 workspace 当前选定环境的分线绑定(environment/current 的 TUI 接线数据源)。
  *  P3b:归属段解析按请求 actor(ALS;无帧 = local)。 */
@@ -650,12 +338,10 @@ class ChatEngine {
   private systemInitInfo: SystemInitInfo | null = null;
   private busy = false;
   private currentAbort: AbortController | null = null;
-  /** FIFO 排队入口已随 /chat/queue 路由删除（queuePiChatMessage/forcePiQueueItem
-   *  已删），本队列仅由历史路径写入——当前恒空，保留 status/cancel 面向 GUI。 */
-  private queue: PiQueueItem[] = [];
-  /** W1 steering 队列(design-spec §6.1 纠偏档):busy 时 /chat/send 进这里,
-   *  由运行中 loop 的 getSteeringMessages 在 turn 间取走注入,不排队等 turn。 */
-  private steering: PiQueueItem[] = [];
+  /** FIFO + steering 队列状态机（W4 抽出到 loop/queue-controller.ts）。 */
+  private queues = new QueueController<PiQueueItem>();
+  /** W4：回合执行逐步外移（当前承载 startPiTurn；runPiTurn 暂留本类经 host 暴露）。 */
+  private readonly turnRunner = new TurnRunner(this as unknown as TurnHost);
   /** 1.6.7 R2 bg 完成回注缓冲：bg 进程结束（任何时刻）先进这里——turn 起跑
    *  前排干进 grounding（首跳 LLM 即见）；turn 中途到达的由 getSteeringMessages
    *  注入。此前完成信号只 broadcast 到 GUI 不进 loop，逼出 agent 的 sleep 轮询
@@ -839,20 +525,12 @@ class ChatEngine {
     if (!last || last.role !== 'user' || isInterruptedTurnNote(last)) return messages;
     // 团队模式防误标:该线有别的 live 引擎正在跑 turn 时,尾部孤立 user
     // 多半是人家「起跑即落盘」的当轮消息,不是中断残骸——不补注记。
-    const live = engines.get(sessionId);
+    const live = registry.getLive(sessionId);
     if (live && live !== this && live.isEngineBusy()) return messages;
     const note = { role: 'user', content: INTERRUPTED_TURN_NOTE, timestamp: Date.now() } as AgentMessage;
     console.warn(`[pi-engine] 检出中断轮次 loop=${sessionId}(尾部 user 消息无模型响应),补系统注记`);
     void persistTrajectory(sessionId, [note], undefined, '中断注记');
     return [...messages, note];
-  }
-
-  /** P3b 双线制：本线的 env-sessions 归属段——共享线挂 'shared' 键,
-   *  私有线挂 owner 键(归属未登记 = 当前 actor;本机模式恒 'local')。 */
-  private lineSegment(): string {
-    const ownership = getLineOwnership(this.sessionId);
-    if (ownership?.shared) return SHARED_LINE_SEGMENT;
-    return ownership?.owner ?? currentActor().name;
   }
 
   /** 分线映射写盘(1.1.6 #4):「当前环境键 → 当前 loopSessionId」。只在绑定
@@ -862,10 +540,14 @@ class ChatEngine {
   private async persistEnvSessionLine(): Promise<void> {
     if (!this.boundSessionMetaId || !this.agentDir) return;
     try {
-      if (currentActor().source === 'token') {
-        await ensureLineOwner(this.sessionId, currentActor().name);
-      }
-      await setEnvSessionLine(this.agentDir, this.currentEnvKey, this.sessionId, undefined, this.lineSegment());
+      const actor = currentActor();
+      await bindLine({
+        workspace: this.agentDir,
+        envKey: this.currentEnvKey,
+        lineId: this.sessionId,
+        actorName: actor.name,
+        actorIsToken: actor.source === 'token',
+      });
     } catch (err) {
       console.warn('[pi-engine] env-sessions 映射写盘失败:', err);
     }
@@ -881,7 +563,7 @@ class ChatEngine {
     this.currentEnvKey = envKey;
     // P3b:归属段解析——启动 actor 恒 local(无 ALS 帧),私有键 → 共享键 →
     // 旧键(R3 回读),首个命中生效。
-    const line = getEnvSessionLine(loadEnvSessionsMap(), this.agentDir, envKey, { actor: currentActor().name });
+    const line = resolveBoundLine({ workspace: this.agentDir, envKey, actor: currentActor().name });
     if (!line) return;
     const stored = loadLoopSession(line.loopSessionId);
     if (stored.messages.length === 0) return;
@@ -988,444 +670,59 @@ class ChatEngine {
     // 排队/FIFO 兜底三条路都按发起人署名。
     const originator = currentActor();
     if (this.busy) {
-      this.steering.push({ queueId, input, grounding, originator });
+      this.queues.pushSteering({ queueId, input, grounding, originator });
       broadcast('chat:steering-added', { queueId, messageText: text.slice(0, 100), sessionId: this.sessionId }, { line: this.sessionId });
-      console.log(`[pi-engine] 消息进 steering 队列 queueId=${queueId}(深度=${this.steering.length})`);
+      console.log(`[pi-engine] 消息进 steering 队列 queueId=${queueId}(深度=${this.queues.steeringLength})`);
       return { queued: true, queueId, isInFlight: false, steering: true };
     }
 
     return this.startResolvedTurn(input, grounding, queueId, originator);
   }
 
-  /**
-   * 每 turn 组装的完整系统提示 = 基座段 + buildSystemPromptAppend 全量输出
-   * (security 场景含认知内核/能力清单/代码原生通道/research-log 教学/研究记忆
-   * 反喂五段)。逐 turn 重组:蒸馏记忆与研究记忆要逐 turn 新鲜(SDK 时代即每
-   * query 重组);能力清单采集走 engine-detect-cache 30s 缓存,不会每 turn 重复
-   * 探测。组装失败落回基座段,不阻塞会话。
-   */
-  private async assemblePiSystemPrompt(
+    private async assemblePiSystemPrompt(
     env: EnvironmentEntry | null,
     // B2(1.2.6):调用方可显式指定场景(cron invoke 通道直接传 cron 场景,
     // 不吃全局 currentScenario 的 set/reset 时序);缺省读全局(交互 turn)。
     scenario: InteractionScenario = resolvePiScenario(),
     // 1.2.7(§三):域判定的内容信号源——最近消息扫描(配方默认 + 内容信号
     // 动态修正,见 resolveSessionDomain);缺省空数组 = 纯配方默认(1.2.4 语义)。
-    // A2-2(1.5.4):调用方须把当前轮用户消息也并入(起跑加载的 history 不含
-    // 本轮)——它同时是专家注入的最近用户消息锚,缺了会滞后一轮。
     historyMessages: readonly AgentMessage[] = [],
-    // 1.2.7(域补丁):调用方已算好 caps/domain 时透传(同一 turn 内域判定
-    // 只有一个事实源——buildTurnStack 的子代理分域与系统提示分域必须同值);
-    // 缺省本函数自算(向后兼容)。
+    // 1.2.7(域补丁):调用方已算好 caps/domain 时透传(同一 turn 内域判定只有
+    // 一个事实源——buildTurnStack 的子代理分域与系统提示分域必须同值)。
     precomputed?: { caps?: SecurityCapabilitiesData; domain?: ResearchTaskKind },
-    // 1.4.4(研究档案):本 turn 的 loop 线——档案按线装载并注入实时状态段
-    // (模型在显式研究状态上继续,不从历史脑补)。缺省读 this.sessionId。
+    // 1.4.4(研究档案):本 turn 的 loop 线(缺省读 this.sessionId)。
     archiveSessionId?: string,
   ): Promise<string> {
-    const base = buildBaseSystemPrompt(env);
-    this.lastPromptSections = [];
-    try {
-      const caps = precomputed
-        ? precomputed.caps
-        : scenario.type === 'security' || scenario.type === 'auto-run'
-          ? await collectSecurityCapabilities(this.agentDir)
-          : undefined;
-      // 1.2.7 域边界：配方默认 + 内容信号动态修正；无可靠信号 → undefined
-      // 降级全量（域过滤是预算优化，不是正确性闸门，宁多勿缺）。domain 同时
-      // 驱动能力清单分域收窄、子代理分域（buildTurnStack）与研究记忆过滤
-      // （1.2.4）。
-      const domain = precomputed
-        ? precomputed.domain
-        : caps ? resolveSessionDomain(historyMessages, caps) : undefined;
-      // 1.4.4 研究档案：security/auto-run 场景注入实时状态段；档案缺失/空 →
-      // 零注入。读侧容错（IO 失败按空档案，不阻塞会话）。
-      const archiveSession = archiveSessionId ?? this.sessionId;
-      const taskState = loadTaskState(archiveSession) ?? undefined;
-      let researchArchive: ArchiveSnapshot | undefined;
-      if (scenario.type === 'security' || scenario.type === 'auto-run') {
-        try {
-          const loaded = loadArchive(archiveSession);
-          researchArchive = loaded.entities.length > 0 ? loaded : undefined;
-        } catch (err) {
-          console.warn('[pi-engine] 研究档案装载失败,按零注入:', err instanceof Error ? err.message : String(err));
-        }
-      }
-      // 1.5.1 专家知识邻域投影（唯一注入路径）：以档案焦点（pending H#/open
-      // Q#）+ 最近用户消息为锚，harness 确定性检索注入——零注入语义、会话
-      // 内去重、透明标注。security/auto-run 同规则（驱动文本即 harness 载体）。
-      const expertKnowledge = scenario.type === 'security' || scenario.type === 'auto-run'
-        ? collectExpertInjection({
-            archive: researchArchive,
-            lastUserText: lastUserTextOf(historyMessages),
-            domain,
-            sessionId: archiveSession,
-          })
-        : undefined;
-      const distilledMemory = loadDistilledMemoryForPrompt();
-      const securityResearchMemory = scenario.type === 'security' || scenario.type === 'auto-run'
-        ? collectResearchMemory()
-        : undefined;
-      // 2.0.7：注入即记账——judge 的素材来源（否则 recall_events 恒 0，
-      // usefulness/衰减/judge 全套空转）。冷却期内同一记忆不重复记。
-      noteInjectedMemory(
-        [...distilledEntryIds(distilledMemory), ...researchMemoryEntryIds(securityResearchMemory)],
-        lastUserTextOf(historyMessages),
-      );
-      const append = buildSystemPromptAppend(scenario, {
-        runtime: 'builtin',
-        onSection: (name, chars) => this.lastPromptSections.push({ name, chars }),
-        taskState,
-        distilledMemory,
-        securityCapabilities: caps,
-        securityResearchMemory,
-        securityResearchDomain: domain,
-        researchArchive,
-        expertKnowledge,
-        // 1.6.8 M1：任务形态（mission）——逐 turn 从绑定 meta 读（改形态即
-        // 下轮生效，零状态陈旧面；meta 读取与档案/记忆同阶开销）。
-        // 1.6.11：引擎线态优先（lineMissions——首条消息前就可设，战役入口
-        // 语义；绑定后落 meta 持久化，meta 是恢复/切线的回填源）。
-        mission: (() => {
-          const lineMission = this.lineMissions.get(this.currentEnvKey);
-          if (lineMission !== undefined) return isMissionKind(lineMission) ? lineMission : undefined;
-          if (!this.boundSessionMetaId) return undefined;
-          const m = getSessionMetadata(this.boundSessionMetaId)?.mission;
-          return isMissionKind(m) ? m : undefined;
-        })(),
-        // 1.6.7 R1：子代理编目（可委派名册进决策视野）——只在锚定环境时注入
-        // （delegate_task 仅锚定后注册）；与 buildTurnStack 的可派发清单同一
-        // 事实源（filterAgentsByDomain + 同一 domain）。
-        subagents: env
-          ? filterAgentsByDomain(loadBundledAgents(), domain).map((a) => ({ name: a.name, description: a.description }))
-          : undefined,
-        // 1.2.6 批次 C：pi 无宿主 shell——CLI 附录只保留不依赖 shell 的段
-        // （cron + aiCanExit 时的 [CRON_TASK_COMPLETE] 自退标记），task CRUD /
-        // memory search / panel 等依赖 zhishi CLI 的段不注入（cliHostShell:false）。
-        cliToolsEnabled: true,
-        cliHostShell: false,
-      });
-      return append ? `${base}\n\n${append}` : base;
-    } catch (err) {
-      console.warn('[pi-engine] 系统提示组装失败,落回基座段:', err);
-      return base;
-    }
+    const result = await assemblePiSystemPrompt({
+      env,
+      scenario,
+      historyMessages,
+      ...(precomputed ? { precomputed } : {}),
+      ...(archiveSessionId ? { archiveSessionId } : {}),
+      agentDir: this.agentDir,
+      sessionId: this.sessionId,
+      lineMission: this.lineMissions.get(this.currentEnvKey),
+      boundSessionMetaId: this.boundSessionMetaId,
+    });
+    this.lastPromptSections = result.sections;
+    return result.prompt;
   }
 
-  /** 1.6.7 R2：bg 完成通知的统一文案（grounding 与 steering 两通道同一句）。 */
-  private static formatBgNote(n: { tag: string; status: string; exitCode?: number }): string {
-    return `[后台进程完成] env_bg 任务 tag=${n.tag} 已结束（status=${n.status}` +
-      `${n.exitCode !== undefined ? `，exitCode=${n.exitCode}` : ''}）。` +
-      // 1.6.10：标注「系统通知，无需回复」——否则模型逐条展开回应，构建密集
-      // 会话话密（实机回归教训）；等它的工作才接。
-      '（系统通知，无需回复——除非你正在等这个结果；查看输出用 env_bg 的 log 动作。）';
-  }
-
-  /**
+/**
    * 1.6.7 R2：排干 bg 完成缓冲。grounding 模式返回合成文本块（进 prompt 不进
    * 气泡）；steering 模式返回逐条文本（调用方负责 wire/replay 纪律）。
    */
   private drainBgNotes(mode: 'grounding'): string;
   private drainBgNotes(mode: 'steering'): string[];
   private drainBgNotes(mode: 'grounding' | 'steering'): string | string[] {
-    if (this.pendingBgNotes.length === 0) return mode === 'grounding' ? '' : [];
-    const drained = this.pendingBgNotes.splice(0, this.pendingBgNotes.length);
-    const texts = drained.map((n) => ChatEngine.formatBgNote(n));
-    return mode === 'grounding' ? texts.join('\n') : texts;
-  }
-
-  /** 启动一个 turn(fire-and-forget);调用前须确认 !busy。
-   *  queueId(B5):本条消息的来源队列项 id——记入 wire 用户消息
-   *  (queue:* 事件族按它对账)。
-   *  originator(P2):本条消息的请求 actor——起跑即按快照线登记为起跑人;
-   *  缺省(空产出续跑等引擎自生 turn)不动登记表,沿用本线已有归属。 */
-  private startPiTurn(input: PiSendInput, resolution: LoopModelResolution, grounding: string, queueId?: string, originator?: Actor): void {
-    const text = input.text.trim();
-    this.busy = true;
-    this.currentAbort = new AbortController();
-    // 1.6.7 R2：bg 完成回注——turn 起跑前排干待机期间到达的 bg 完成通知，
-    // 并进 grounding（只进 prompt 不进用户气泡，与 @ 注入同语义）；turn 中途
-    // 到达的由 getSteeringMessages 在下一跳 LLM 调用前注入（见该闭包）。
-    const bgGrounding = this.drainBgNotes('grounding');
-    const missionNotes = this.pendingMissionNotes.splice(0, this.pendingMissionNotes.length).join('\n');
-    const effectiveGrounding = [bgGrounding, missionNotes, grounding].filter(Boolean).join('\n\n');
-    // B3(1.2.6):turn 起跑即快照 sessionId,runPiTurn 收尾(续存/压缩标记/
-    // 标题钩子/缺口埋点)一律用快照,不动态读 this.sessionId。
-    // 快照语义:turn 运行中 this.sessionId 的唯一合法变更路径是「先 abort 本
-    // turn 再换线」(switchPiSession 的 busy 强停、resetPiChat;其余入口——
-    // switchEnvSession/rewind/fork——busy 时直接拒绝,不可能改到)。即任何
-    // 中途换线都以本 turn 被判死刑为前提,其产出(含 abort 后 loop 解开窗口
-    // 里到达的 done.messages)属于起跑时那条线;动态读 this.sessionId 会把
-    // 旧 turn 尾部追加进新会话 jsonl(串线)。
-    const turnSessionId = this.sessionId;
-    // P2:起跑即登记本线起跑人——turn 异步跑出请求 ALS 帧后,turn 内产物
-    // (决策/纠正/claims/research 事件/boundary ask)按起跑人署名。
-    if (originator) setTurnOriginator(turnSessionId, originator);
-    // W1 — 状态行数据源:turn 开始(running)。
-    this.broadcastChatStatus();
-
-    // 轨迹完整性:turn 起跑即把 user 消息落盘(此前只在 turn 完成时随
-    // doneMessages 落盘——中途进程被杀/掉电,连用户自己的消息都丢)。内容
-    // 与 runPiTurn 构造的 prompt 消息同形(grounding 前置/decision marker/
-    // 图片块三分支),收尾续存按 role+content 去重(见 runPiTurn)——完成轮
-    // 的文件与旧版同序同内容,被杀的轮至少留住 user 消息。
-    const startPromptText = effectiveGrounding ? `${effectiveGrounding}\n\n${text}` : text;
-    const startUserMessage: AgentMessage = (() => {
-      const timestamp = Date.now();
-      if (input.decision && !input.images?.length) {
-        return { role: 'user', content: startPromptText, timestamp, decision: input.decision } as AgentMessage;
-      }
-      if (input.images?.length) {
-        return {
-          role: 'user',
-          content: [
-            { type: 'text', text: startPromptText },
-            ...input.images.map((img): ImageContent => ({ type: 'image', data: img.data, mimeType: img.mimeType })),
-          ],
-          timestamp,
-        } as AgentMessage;
-      }
-      return { role: 'user', content: startPromptText, timestamp } as AgentMessage;
-    })();
-    this.turnStartPersisted = {
-      sessionId: turnSessionId,
-      content: (startUserMessage as { content: unknown }).content,
-      promise: persistTrajectory(
-        turnSessionId,
-        [startUserMessage],
-        { model: resolution.modelId, providerId: resolution.providerId },
-        'turn 起跑',
-      ),
-    };
-
-    // 用户气泡:与 SDK 路径同形的 live replay echo(含图片附件形状)。
-    const userMessage: MessageWire = {
-      id: String(this.messageSeq++),
-      role: 'user',
-      content: text,
-      timestamp: new Date().toISOString(),
-      ...(queueId ? { queueId } : {}),
-      ...(input.images?.length
-        ? { attachments: input.images.map((img, i) => ({ id: String(i), name: img.name, mimeType: img.mimeType, isImage: true })) }
-        : {}),
-      // 1.3.2 决策注入:live echo 直接带决策块字段(additive)。
-      ...(input.decision
-        ? {
-            kind: 'decision' as const,
-            decisionId: input.decision.decisionId,
-            choice: input.decision.choice,
-            ...(input.decision.note ? { note: input.decision.note } : {}),
-            ...(input.decision.expertRefs && input.decision.expertRefs.length > 0 ? { expertRefs: input.decision.expertRefs } : {}),
-          }
-        : {}),
-    };
-    this.messages.push(userMessage);
-    // P3a:additive sessionId——echo 属于本 turn 快照线(P3b 按线分流路由键)。
-    broadcast('chat:message-replay', { message: userMessage, sessionId: turnSessionId }, { line: turnSessionId });
-    // 1.4.4 研究档案：本轮的来源锚（档案实体 anchorMessageId 指向这里）。
-    this.currentTurnUserMessageId = userMessage.id;
-
-    // 会话跨重启绑定(fire-and-forget,不阻塞 turn)。
-    void this.ensureSessionBound(text).then(() => {
-      if (this.boundSessionMetaId) {
-        void updateSessionMetadata(this.boundSessionMetaId, { lastMessagePreview: text.slice(0, 100) }).catch(() => {});
-      }
-    });
-
-    // system-init(每会话一次,形状对齐 SDK 的 chat:system-init)。
-    // 审查 #1:执行现场的环境锚 = 本线绑定的环境键(currentEnvKey,随
-    // restore/switchEnvSession/initForLine 维护),不读工作区全局选择——
-    // 同 workspace 另一条线的 select 不能串到本线的工具栈/占用登记。
-    const env = envEntryForEnvKey(this.currentEnvKey);
-    // 1.8.7 P5 环境占用：turn 起跑即登记锚定环境（起跑人 + 本线），turn
-    // 收尾（下方 finally，含 Esc 中断）按 token 释放——过期释放摘不掉
-    // 别人的新占用。host 选定（env=null）无占用可登记。
-    const occupancyToken: OccupancyToken | null = env
-      ? claimEnv(env.id, { by: originator?.name ?? currentActor().name, line: turnSessionId })
-      : null;
-    // 1.6.8 M2：mission=挖掘的会话线起跑战役（唯一入口；注册表单实例闸幂等，
-    // 已有活跃战役则 no-op）。战役本体在 loop/campaign*.ts——引擎只负责触发，
-    // 介入回合走 invokePiSession（本线 headless）。
-    if (env) {
-      const missionNow = (() => {
-        if (!this.boundSessionMetaId) return undefined;
-        const m = getSessionMetadata(this.boundSessionMetaId)?.mission;
-        return isMissionKind(m) ? m : undefined;
-      })();
-      if (missionNow === 'discover') {
-        void maybeStartCampaign(
-          { workspace: this.agentDir, envId: env.id, loopSessionId: turnSessionId, goal: text },
-          this.productionCampaignDeps(),
-        ).catch((err) => console.warn('[pi-engine] 战役起跑失败:', err));
-      }
-    }
-    // research_log 是 harness 原生能力(写自己的 research_events 库),与环境
-    // 无关,始终注册;env_exec 只在锚定环境后存在(结构性边界);delegate_task
-    // (W1)需要环境(子 loop 靠 env_exec 查证),同样只在锚定后注册。
-    // env_bg(P2 渗透试点前置)同环境绑定:后台进程与环境同生共死。
-    const toolNames = [
-      ...(env ? [ENV_EXEC_TOOL_NAME, ENV_BG_TOOL_NAME, DELEGATE_TASK_TOOL_NAME, CODE_QUERY_TOOL_NAME] : []),
-      RESEARCH_LOG_TOOL_NAME,
-      // 1.4.4 研究档案：harness 原生写通道，无条件注册（与 invoke 线一致）。
-      RESEARCH_ARCHIVE_TOOL_NAME,
-      // intel_search 同 research_log：宿主侧 harness 原生能力，无条件注册。
-      INTEL_SEARCH_TOOL_NAME,
-      // 1.2.1 专家知识层：expert_search（决策级检索）/ expert_draft（起草待人审），
-      // 同 intel_search 无条件注册。
-      EXPERT_SEARCH_TOOL_NAME,
-      EXPERT_DRAFT_TOOL_NAME,
-      // 1.3.2 决策面板：request_decision 无条件注册（宿主原生，不依赖 env）。
-      REQUEST_DECISION_TOOL_NAME,
-      // 1.4.1 达成宣布：declare_completion 无条件注册（auto loop 验收信号；
-      // 交互 turn 无 runner 消费，注册为全场景同一工具集，声明按线分桶不串）。
-      DECLARE_COMPLETION_TOOL_NAME,
-      // 1.5.3 指针取回：recall 无条件注册（指针卡的配套取回面,宿主原生）。
-      RECALL_TOOL_NAME,
-    ];
-    if (!this.systemInitInfo) {
-      this.systemInitInfo = {
-        timestamp: new Date().toISOString(),
-        cwd: this.agentDir,
-        session_id: this.sessionId,
-        model: resolution.modelId,
-        tools: toolNames,
-        permissionMode: input.permissionMode,
-      };
-      broadcast('chat:system-init', { info: this.systemInitInfo, sessionId: this.sessionId, runtime: 'builtin', engine: 'pi' }, { line: this.sessionId });
-    }
-
-    // 流式 assistant 占位(/chat/stream 重放时按 id 跳过,由 live 事件重建)。
-    this.streamingAssistantId = String(this.messageSeq++);
-    const assistantMessage: MessageWire = {
-      id: this.streamingAssistantId,
-      role: 'assistant',
-      content: '',
-      timestamp: new Date().toISOString(),
-    };
-    this.messages.push(assistantMessage);
-
-    // W1 steering(纠偏档):pi 在每个 turn 结束、下一次 LLM 调用前轮询;
-    // 取空队列即把运行中发送的消息注入对话(图片不随 steering 注入,v1 纯文本)。
-    // B6(1.2.6):注入的 steering user 消息同步补 wire + 广播 replay——它们随
-    // done.messages 进 loop 持久化,不进 wire 的话 rewind/fork 的「wire 第 N 条
-    // user ↔ loop 第 N 条 user」序数映射错位(截点偏后、裁少了),且重启/重连
-    // 回放会冒出 live 时从没上屏的幽灵用户消息。drain 即 push,顺序与持久化
-    // 注入顺序一致(steering 必在本 turn 结束前注入,先于下一 turn 的 prompt),
-    // 1:1 保持。
-    const getSteeringMessages = async (): Promise<AgentMessage[]> => {
-      // 1.6.7 R2：turn 中途完成的 bg 进程通知随 steering 同点注入（wire/replay
-      // 纪律与纠偏消息同——B6 的 1:1 序数映射不破）。
-      const bgNotes = this.drainBgNotes('steering');
-      for (const note of bgNotes) {
-        const wireMsg: MessageWire = {
-          id: String(this.messageSeq++),
-          role: 'user',
-          content: note,
-          timestamp: new Date().toISOString(),
-        };
-        this.messages.push(wireMsg);
-        broadcast('chat:message-replay', { message: wireMsg, sessionId: turnSessionId }, { line: turnSessionId });
-      }
-      const bgMessages: AgentMessage[] = bgNotes.map((note) => ({
-        role: 'user',
-        content: note,
-        timestamp: Date.now(),
-      }));
-      if (this.steering.length === 0) return bgMessages;
-      const drained = this.steering.splice(0, this.steering.length);
-      console.log(`[pi-engine] steering 注入 ${drained.length} 条`);
-      for (const item of drained) {
-        const wireMsg: MessageWire = {
-          id: String(this.messageSeq++),
-          role: 'user',
-          content: item.input.text.trim(),
-          timestamp: new Date().toISOString(),
-          queueId: item.queueId,
-          // 1.3.2 决策注入(steering 路径):wire 决策块字段与直发路径同形。
-          ...(item.input.decision
-            ? {
-                kind: 'decision' as const,
-                decisionId: item.input.decision.decisionId,
-                choice: item.input.decision.choice,
-                ...(item.input.decision.note ? { note: item.input.decision.note } : {}),
-                ...(item.input.decision.expertRefs && item.input.decision.expertRefs.length > 0
-                  ? { expertRefs: item.input.decision.expertRefs }
-                  : {}),
-              }
-            : {}),
-        };
-        this.messages.push(wireMsg);
-        broadcast('chat:message-replay', { message: wireMsg, sessionId: turnSessionId }, { line: turnSessionId });
-        // 已离开 steering 队列(注入即消费):清 TUI 队列条目,与 stop/cancel 同事件。
-        broadcast('chat:steering-cancelled', { queueId: item.queueId, sessionId: turnSessionId }, { line: turnSessionId });
-      }
-      return [...bgMessages, ...drained.map((item) => {
-        const itemText = item.input.text.trim();
-        const base: AgentMessage = {
-          role: 'user',
-          content: item.grounding ? `${item.grounding}\n\n${itemText}` : itemText,
-          timestamp: Date.now(),
-        };
-        // 决策 marker 随消息进 loop 持久化(done.messages → appendLoopMessages),
-        // /chat/stream 重放经 loopMessagesToWire 还原决策块。
-        return item.input.decision
-          ? ({ ...base, decision: item.input.decision } as AgentMessage)
-          : base;
-      })];
-    };
-
-    void this.runPiTurn(input, resolution, env, toolNames, assistantMessage, this.currentAbort, effectiveGrounding, turnSessionId, getSteeringMessages)
-      .catch((err) => {
-        console.error('[pi-engine] turn 异常:', err);
-        broadcast('chat:message-error', err instanceof Error ? err.message : String(err), { line: turnSessionId });
-      })
-      .finally(() => {
-        // Phase 3:turn 结束(含 Esc 中断——abort 后 runPiTurn 正常走到这)
-        // 回收所有仍在跑的 bg 进程。暂定决策,理由与后续方向见 bg-reap.ts
-        // 模块头注释。放在最前:回收的快照同步取,防紧接的 promote 竞态;
-        // fire-and-forget,kill 失败绝不阻塞收尾(reapAllBgProcesses 不抛)。
-        // 1.6.0:按归属线回收——只杀本交互线发起的 bg,invoke 线的不连坐。
-        void reapBgOnLifecyclePoint('turn-end', { ownerSessionId: turnSessionId });
-        // 1.8.7 P5：turn 收尾释放环境占用（token 匹配才摘——本 turn 起跑后
-        // 环境若被别的线登记过，本释放不动它）。
-        if (occupancyToken) releaseEnv(occupancyToken.envId, occupancyToken);
-        // P3b：turn 收尾打活跃度戳——长跑 turn 刚结束不该被空闲回收误判。
-        this.markUsed();
-        this.busy = false;
-        this.streamingAssistantId = null;
-        this.currentAbort = null;
-        // B5(1.2.6):drain 残留 steering。pi 只在 turn 间轮询 steering
-        // (agent-loop.js),agent 收尾走的是 getFollowUpMessages(本引擎没传)
-        // ——最后一跳 LLM 期间到达的纠偏永远等不到注入点,会滞留到下一条
-        // 无关消息开 turn 时被注入别人的 turn。这里把残留转到 FIFO 队首,
-        // 由紧接的 promote 作为独立 turn 开跑。选队首而非队尾的取舍:
-        // steering 的语义是「尽快送达的当下纠偏」,排尾会让它落后于更早
-        // 排队但意图更旧的 FIFO 项;多条残留保持相互到达序(unshift 展开)。
-        if (this.steering.length > 0) {
-          const orphaned = this.steering.splice(0, this.steering.length);
-          for (const item of orphaned) {
-            broadcast('chat:steering-cancelled', { queueId: item.queueId, sessionId: this.sessionId }, { line: this.sessionId });
-          }
-          this.queue.unshift(...orphaned);
-          console.log(`[pi-engine] ${orphaned.length} 条 steering 未赶上注入,转 FIFO 队首续跑`);
-        }
-        // W1 — turn done(idle):FIFO 有待接项时不发 idle,紧接的 promote
-        // 会立刻发 running,避免状态行闪变。
-        // 1.6.9 #1：空产出 turn 的自动续跑优先于队列推进——它是本 turn 的
-        // 延续（同一逻辑回合），不该排在 FIFO 之后。
-        if (this.queue.length === 0 && !this.pendingEmptyContinuation) this.broadcastChatStatus();
-        if (this.pendingEmptyContinuation) {
-          this.pendingEmptyContinuation = false;
-          console.warn(`[pi-engine] turn 空产出（连续 ${this.emptyTurnStreak} 次）——自动续跑一轮`);
-          this.startResolvedTurn({ text: EMPTY_TURN_CONTINUE_TEXT }, '');
-        } else {
-          this.promotePiQueue();
-        }
-      });
+    return mode === 'grounding'
+      ? drainBgNotesFrom(this.pendingBgNotes, 'grounding')
+      : drainBgNotesFrom(this.pendingBgNotes, 'steering');
   }
 
   /** 当前 turn done 后自动接下一条(SDK 的 promote 语义,queue:added isInFlight:true)。 */
   private promotePiQueue(): void {
-    const next = this.queue.shift();
+    const next = this.queues.shiftFifo();
     if (!next) return;
     broadcast('queue:added', {
       queueId: next.queueId,
@@ -1433,7 +730,7 @@ class ChatEngine {
       isInFlight: true,
       sessionId: this.sessionId,
     }, { line: this.sessionId });
-    console.log(`[pi-engine] 自动接下一条 queueId=${next.queueId}(剩余=${this.queue.length})`);
+    console.log(`[pi-engine] 自动接下一条 queueId=${next.queueId}(剩余=${this.queues.fifoLength})`);
     // startResolvedTurn 同步返回;解析失败(模型不可用)时报错并继续 promote。
     const attempt = (): void => {
       const result = this.startResolvedTurn(next.input, next.grounding, next.queueId, next.originator);
@@ -1452,30 +749,31 @@ class ChatEngine {
     }
   }
 
-  /**
-   * turn 执行栈组装:工具集(env_exec/env_bg/delegate_task 仅锚定环境后注册;
-   * research_log/intel/expert/request_decision 宿主原生常驻)+ boundary
-   * (含幻觉工具记录,供缺口埋点)+ output-guard。runPiTurn
-   * (交互 turn,broadcastEvents=true)与 invokePiSession(B2 cron 独立 invoke
-   * 通道,broadcastEvents=false——headless,不往 TUI 广播 bg/subagent 事件)共用。
-   * sessionId = 本 turn 的 loop 线快照(request_decision 的归属/注入路由依据)。
-   */
+  /** 启动一个 turn(fire-and-forget);调用前须确认 !busy。
+   *  queueId(B5):本条消息的来源队列项 id——记入 wire 用户消息
+   *  (queue:* 事件族按它对账)。
+   *  originator(P2):本条消息的请求 actor——起跑即按快照线登记为起跑人;
+   *  缺省(空产出续跑等引擎自生 turn)不动登记表,沿用本线已有归属。 */
+  private startPiTurn(input: PiSendInput, resolution: LoopModelResolution, grounding: string, queueId?: string, originator?: Actor): void {
+    this.turnRunner.start(input, resolution, grounding, queueId, originator);
+  }
+
+  /** TurnHost 端口：当前交互场景（cron 全局场景优先，desktop → security）。 */
+  resolvePiScenario(): InteractionScenario {
+    return resolvePiScenario();
+  }
+
   private buildTurnStack(
     env: EnvironmentEntry | null,
     resolution: LoopModelResolution,
     toolNames: string[],
     broadcastEvents: boolean,
     sessionId: string,
-    // 1.2.7(域补丁):会话域——子代理继承主 agent 的域(派生时刻任务域已定),
-    // 可派发清单按 domain.json subagents 收窄;undefined → 全量(宁多勿缺)。
+    // 1.2.7(域补丁):会话域——子代理继承主 agent 的域。
     domain?: ResearchTaskKind,
-    // 1.4.4 档案来源锚取值闭包:交互 turn 读引擎字段(起跑时已写入);
-    // headless invoke 线传恒 undefined——全程不碰引擎单例状态(A1-2)。
+    // 1.4.4 档案来源锚取值闭包:交互 turn 读引擎字段;headless invoke 恒 undefined。
     getAnchorMessageId: () => string | undefined = () => this.currentTurnUserMessageId,
-    // 1.7.5:headless 线的工作区显式锚（auto-run 传 record.workspace）——
-    // research_log 的事件归属。缺省回落 this.agentDir（交互线语义不变）；
-    // 引擎是全局单例，agentDir 对 headless 线是 Temp\zhishi-global-<pid>，
-    // 直接拿去盖章会让 run 报告/空转检测按工作区过滤时永远 0 条（实机实证）。
+    // 1.7.5:headless 线的工作区显式锚（auto-run 传 record.workspace）。
     workspaceAnchor?: string,
   ): {
     tools: AgentTool[];
@@ -1483,483 +781,18 @@ class ChatEngine {
     afterToolCall: ReturnType<typeof makeOutputGuardHook>;
     blockedToolNames: string[];
   } {
-    const tools: AgentTool[] = [
-      ...(env ? [createEnvExecTool(env), createCodeQueryTool(env)] : []),
-      createResearchLogTool(workspaceAnchor ?? this.agentDir, {
-        loopSessionId: sessionId,
-        ...(env ? { envId: env.id } : {}),
-      }),
-      // 1.4.4 研究档案：显式研究状态的写通道（宿主原生，无条件注册——
-      // 档案归属本 turn 快照线；来源锚按 turn 上下文取值：交互 turn 取当前轮
-      // user 消息 id，headless invoke 线恒 undefined）。广播恒开：auto-run
-      // 线也要推 archive:changed 给 GUI。
-      createArchiveTool({
-        getSessionId: () => sessionId,
-        getAnchor: () => ({ messageId: getAnchorMessageId() }),
-        broadcastFn: broadcast,
-      }),
-      // 1.1.2 情报横切：宿主侧情报检索，无条件注册（不依赖 env）。
-      createIntelSearchTool(),
-      // 1.2.1 专家知识层：决策级检索 + 起草通道，同 intel_search 无条件注册。
-      createExpertSearchTool(),
-      createExpertDraftTool(),
-      // 1.3.2 决策面板：request_decision 无条件注册；归属线 = 本 turn 快照线。
-      createDecisionTool({ getSessionId: () => sessionId }),
-      // 1.4.1 达成宣布：declare_completion 无条件注册；归属线 = 本 turn 快照线
-      // （auto-run runner 按 loopSessionId 取走声明，交互线声明无人消费即无害）。
-      createDeclareCompletionTool({ getSessionId: () => sessionId }),
-      // 1.5.3 指针取回：recall 无条件注册——压缩指针卡的配套取回面
-      // （归属线 = 本 turn 快照线,与收割侧车同目录）。
-      createRecallTool({ getSessionId: () => sessionId }),
-    ];
-    if (env) {
-      // W1(design-spec §8)— delegate_task 接回生产路径。深度限 1 由 subagent
-      // 结构性保证(子 loop 默认工具集只有 env_exec);生命周期广播
-      // chat:subagent-started/finished(finished 带结论摘要,截断 200 字,
-      // 不带过程),子 loop 工具事件映射 chat:subagent-tool-*。
-      // 1.6.0:ownerSessionId 传本 turn 快照线——bg 登记带归属线,回收按线
-      // 过滤(交互线与 invoke 线互不连坐)。
-      tools.push(createEnvBgTool(env, broadcastEvents
-        ? {
-            ownerSessionId: sessionId,
-            onLifecycle: (ev) => {
-              if (ev.kind === 'started') {
-                broadcast('chat:bg-started', { tag: ev.tag, pid: ev.pid, commandPreview: ev.commandPreview, sessionId }, { line: sessionId });
-              } else {
-                broadcast('chat:bg-finished', {
-                  tag: ev.tag,
-                  status: ev.status,
-                  ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
-                  sessionId,
-                }, { line: sessionId });
-                // 1.6.7 R2：完成信号回注 loop——进缓冲，由 turn 起跑 grounding /
-                // steering 两个注入点排干（此前只广播 GUI，agent 只能 sleep 轮询）。
-                this.pendingBgNotes.push({ tag: ev.tag, status: ev.status, exitCode: ev.exitCode });
-              }
-            },
-          }
-        : { ownerSessionId: sessionId }));
-      // I3：把父线任务状态里的“已排除/下一步”注入子代理提示（只读共享证据）。
-      const parentTaskState = loadTaskState(sessionId);
-      const sharedSubContext = parentTaskState ? renderDeadEndNudge(parentTaskState, 800) : '';
-      tools.push(createDelegateTaskTool({
-        env,
-        resolution,
-        parentAllowedTools: toolNames,
-        ...(sharedSubContext ? { sharedContext: sharedSubContext } : {}),
-        // 1.1.10(A′)— 子 loop 持久化:与主会话同一 loop-sessions 默认目录,
-        // loadLoopSession 可按 sessionId 读回(transcript 只读查看)。
-        storeDir: defaultLoopSessionDir(),
-        // 子代理定义(bundled-agents)engine 装载——按会话域收窄(1.2.7 域补丁:
-        // 子代理继承主 agent 的域,不跨域自选;无域全量)。skill 注入层 1.5.1
-        // 已删——子代理提示正文自包含,frontmatter skills 字段仅声明保留。
-        agents: filterAgentsByDomain(loadBundledAgents(), domain).map((a) => ({ name: a.name, body: a.body })),
-        ...(broadcastEvents
-          ? {
-              notify: {
-                started: (taskId, description) => {
-                  broadcast('chat:subagent-started', { taskId, description, sessionId }, { line: sessionId });
-                },
-                finished: (taskId, description, summary, error, childLoopSessionId) => {
-                  const trimmed = summary.length > 200 ? `${summary.slice(0, 200)}…` : summary;
-                  broadcast('chat:subagent-finished', {
-                    taskId,
-                    description,
-                    summary: trimmed,
-                    status: error ? 'failed' : 'completed',
-                    ...(error ? { error } : {}),
-                    // A′ — 子 loop 的 loop-sessions id,TUI 据此拉 transcript。
-                    // (回调参数改名 childLoopSessionId:原名 sessionId 会遮蔽
-                    //  buildTurnStack 的父线参数——P3a 起父线 id 也要随事件走。)
-                    ...(childLoopSessionId ? { loopSessionId: childLoopSessionId } : {}),
-                    // P3a:additive sessionId——事件归属的父线(P3b 按线分流路由键)。
-                    sessionId,
-                  }, { line: sessionId });
-                },
-              },
-              onLoopEvent: (taskId, event) => {
-                if (event.type === 'tool-call') {
-                  broadcast('chat:subagent-tool-use', {
-                    subagentId: taskId,
-                    id: event.toolCallId,
-                    name: event.toolName,
-                    input: event.args ?? {},
-                    sessionId,
-                  }, { line: sessionId });
-                } else if (event.type === 'tool-result') {
-                  broadcast('chat:subagent-tool-result-complete', {
-                    subagentId: taskId,
-                    toolUseId: event.toolCallId,
-                    content: toolResultText(event.result),
-                    isError: event.isError,
-                    sessionId,
-                  }, { line: sessionId });
-                }
-              },
-            }
-          : {}),
-      }));
-    }
-    // 结构性白名单——boundary 据此把幻觉工具(白名单外)拦下并记入缺口埋点。
-    // 1.7.7:工具注册同样按 toolNames 过滤(auto-run 线不注册 request_decision——
-    // 模型没有问询通道;仅靠 boundary 拦截是「注册了但被拦」,不是不注册)。
-    const effectiveToolNames = toolNames;
-    const registeredTools = tools.filter((t) => effectiveToolNames.includes(t.name));
-    const baseBoundary = makeBoundaryHook(env, {
-      allowedTools: effectiveToolNames,
-      // P2:system-config ask 的归属 = 本 turn 起跑人。
-      getRequestedBy: () => originatorForSession(sessionId).name,
-      // P3a:system-config ask 挂线 id(additive)——P3b 按线分流的路由键。
-      getSessionId: () => sessionId,
-    });
-    // 包装 boundary:记录幻觉工具(白名单外被拦)供 turn 完成点的缺口埋点。
-    const blockedToolNames: string[] = [];
-    const beforeToolCall: typeof baseBoundary = async (ctx, signal) => {
-      const r = await baseBoundary(ctx, signal);
-      if (r?.block && !effectiveToolNames.includes(ctx.toolCall.name)) {
-        blockedToolNames.push(ctx.toolCall.name);
-      }
-      return r;
-    };
-    // recall 取回的内容要钉住（见 recall-pins）：否则下一轮就被窗口置换
-    // 挤出去，模型只好再取一次——「对账不干活」的自循环就是这么来的。
-    const baseAfterToolCall = makeOutputGuardHook();
-    const afterToolCall: typeof baseAfterToolCall = async (ctx) => {
-      const out = await baseAfterToolCall(ctx);
-      if (ctx.toolCall.name === 'recall' && !ctx.isError) {
-        const lines = (ctx.toolCall as { arguments?: { lines?: unknown } }).arguments?.lines;
-        if (typeof lines === 'string') pinRecallLines(sessionId, lines);
-      }
-      return out;
-    };
-    return { tools: registeredTools, beforeToolCall, afterToolCall, blockedToolNames };
-  }
-
-  private async runPiTurn(
-    input: PiSendInput,
-    resolution: LoopModelResolution,
-    env: EnvironmentEntry | null,
-    toolNames: string[],
-    assistantMessage: MessageWire,
-    abort: AbortController,
-    grounding: string,
-    // B3(1.2.6):起跑时的 sessionId 快照(语义见 startPiTurn 快照点注释)。
-    // 本函数内一切按线读写(历史加载/续存/压缩标记/标题钩子/缺口埋点)
-    // 一律用快照,不动态读 this.sessionId——否则 busy 强停换线后,旧 turn
-    // 的尾部会写进新会话的 jsonl(串线)。
-    turnSessionId: string,
-    // W1 steering 轮询闭包——由 startPiTurn 构造注入(闭包本体注释见构造点)。
-    getSteeringMessages: () => Promise<AgentMessage[]>,
-  ): Promise<void> {
-    const startedAt = Date.now();
-    // grounding(W1 @ 注入)只进 loop prompt,不进用户气泡(气泡显示原文)。
-    const text = input.text.trim();
-    const promptText = grounding ? `${grounding}\n\n${text}` : text;
-    const historyLoadStart = nowMs();
-    const stored = loadLoopSession(turnSessionId);
-    const historyLoadMs = elapsedMs(historyLoadStart);
-    // 轨迹完整性配套:起跑即落盘的当轮 user 可能已在文件尾部——历史里要
-    // 摘掉(否则它在 LLM context 里出现两次:history 尾部 + 本轮 prompt)。
-    // 按 role+content 与起跑记录比对;异步落盘尚未完成时文件里还没有,原样。
-    const startRec = this.turnStartPersisted;
-    let history = stored.messages;
-    if (startRec && startRec.sessionId === turnSessionId && history.length > 0) {
-      const lastMsg = history[history.length - 1] as { role?: string; content?: unknown };
-      if (lastMsg.role === 'user' && sameMessageContent(lastMsg.content, startRec.content)) {
-        history = history.slice(0, -1);
-      }
-    }
-
-    // 1.2.7(域补丁):域判定一次算出,系统提示(skills/caps/研究记忆)与
-    // 执行栈(子代理清单按域收窄)共用同一 domain——同一 turn 内域只有
-    // 一个事实源,不会提示说一套、可派发子代理是另一套。
-    const scenario = resolvePiScenario();
-    const caps = scenario.type === 'security'
-      ? await collectSecurityCapabilities(this.agentDir)
-      : undefined;
-    const domain = caps ? resolveSessionDomain(history, caps) : undefined;
-    const { tools, beforeToolCall, afterToolCall, blockedToolNames } =
-      this.buildTurnStack(env, resolution, toolNames, true, turnSessionId, domain);
-    const assembleStart = nowMs();
-    // 1.2.6（C-11）：压缩阈值估算纳入系统提示——提示先于 transform 组装,
-    // 系统提示按 chars/2 折算进阈值（estimateMessagesTokens 口径,中英混合
-    // 保守折算;与消息体的 chars/4 启发式不同）。
-    let systemPrompt = await this.assemblePiSystemPrompt(
+    return buildTurnStack({
       env,
-      scenario,
-      // A2-2(1.5.4):注入锚点补当前轮用户消息——history 是当轮 prompt 之前
-      // 的历史,不含本轮;补上后当前话题当轮参与专家注入打分(首轮也可注入)。
-      [...history, { role: 'user', content: promptText, timestamp: startedAt } as AgentMessage],
-      { caps, domain },
-      turnSessionId,
-    );
-    // provider 级串行工具调用(见 SERIAL_TOOL_CALL_RULE):并发 tool_call 会撞
-    // 上不支持并行配对的网关,提示层先掐掉。
-    const assembleMs = elapsedMs(assembleStart);
-    const promptSections = this.lastPromptSections;
-    if (resolution.serialToolCalls) systemPrompt += `\n\n${SERIAL_TOOL_CALL_RULE}`;
-    const contextWindow = resolution.model.contextWindow || 200_000;
-    // 1.7.2 M2a:交互档案检查点——轮数确定性注入 + 工作记忆即将置换时强制
-    // 一轮（程序决定时机,模型执行整理;实机:交互线无检查点 archive 欠维护）。
-    {
-      const userCount = history.filter((m) => m.role === 'user').length;
-      const nearEvict = estimateMessagesTokens(history, systemPrompt.length)
-        > Math.floor(contextWindow * WORKING_MEMORY_TARGET_RATIO);
-      const checkpoint = buildArchiveCheckpointLine(userCount, nearEvict);
-      if (checkpoint) systemPrompt += `\n\n${checkpoint}`;
-    }
-    // 系统提示落盘(轨迹完整性):记录模型当轮实际看到的完整系统提示(含
-    // 档案检查点行),先于本批消息、先于 LLM 调用——被杀的轮也能还原
-    // 「模型当时看到了什么」。hash 去重:不变不写。
-    await persistSystemPromptRecord(turnSessionId, systemPrompt, stored.systemPrompts, history.length);
-    // 1.5.3:校准系数从会话 meta 读（真实 API ÷ 启发式,上轮学习落盘）;
-    // 本轮是否触发过压缩由 onCompact 闭包打标——压缩过的轮次不学习
-    // (锚被污染:压缩轮 usage 是裁后体量,学进去系数会塌)。
-    let compactedThisTurn = false;
-    const onCompactMark = () => {
-      compactedThisTurn = true;
-      void markLoopSessionCompacted(turnSessionId).catch(() => {});
-    };
-    const transformContext = makeWindowTransform(
-      {
-        contextWindow,
-        systemPromptChars: systemPrompt.length,
-        sessionId: turnSessionId,
-        persistedMessageCount: history.length,
-        pinnedRanges: () => getRecallPins(turnSessionId),
-      },
-      onCompactMark,
-    );
-
-    // 图片输入:pi user 消息的 image 块(与文本同一条消息)。
-    const promptContent: (TextContent | ImageContent)[] | undefined = input.images?.length
-      ? [
-          { type: 'text', text: promptText },
-          ...input.images.map((img): ImageContent => ({ type: 'image', data: img.data, mimeType: img.mimeType })),
-        ]
-      : undefined;
-    // 1.3.2 决策注入:决策消息无图片,走 messages 形态带 decision marker
-    // (随 done.messages 进 loop 持久化,重放经 loopMessagesToWire 还原)。
-    const decisionPromptMessage: AgentMessage | undefined = input.decision && !promptContent
-      ? ({ role: 'user', content: promptText, timestamp: Date.now(), decision: input.decision } as AgentMessage)
-      : undefined;
-
-    let fullText = '';
-    let lastUsage: { input: number; output: number; cacheRead: number; cacheWrite: number } | null = null;
-    let doneMessages: AgentMessage[] = [];
-    let failed: string | null = null;
-    // 1.6.9 #1：turn 空产出检测的计数（thinking 烧穿 output 预算 = 零可见
-    // 文本 + 零工具调用的假死形态，实机事故 mtste950 9.8h）。
-    let toolCallCount = 0;
-    let hitOutputLimit = false;
-
-    // P3a:additive sessionId——runLoop 事件流(thinking/tool-use/message-complete
-    // 等 object payload)全部属于本 turn 快照线,P3b 按线分流的路由键。
-    // string payload(chat:message-chunk 的增量文本)形状被客户端钉死,不强包,
-    // 维持原样——P3b 分流走 broadcast 第三参的路由元数据通道({line}),
-    // payload 形状逐字节不动。
-    const tagLinePayload = (data: unknown): unknown =>
-      typeof data === 'object' && data !== null
-        ? { ...(data as Record<string, unknown>), sessionId: turnSessionId }
-        : data;
-    const broadcastLine = (event: string, data: unknown): void =>
-      broadcast(event, tagLinePayload(data), { line: turnSessionId });
-
-    // 1.2.7(§四) 溢出兜底:pi agentLoop 无内建压缩重试——done 时按
-    // isContextOverflow 判定(provider 错误正则/静默溢出/length 截断),命中
-    // 则用强制压缩(FORCE_COMPACTION_RATIO 激进预算)重跑本 turn,
-    // 每 turn 限 1 次(pi 文档的 one bounded compact-and-retry);再溢出由
-    // 压缩侧 stillOver 日志引导 /reset。只对 stopReason=error 的失败 turn
-    // 重试(failed 非空):静默溢出是正常完成,下一次调用的 transform 阈值
-    // 判定自会压缩,重试纯属浪费。
-    let overflowRetried = false;
-    for (;;) {
-      fullText = '';
-      lastUsage = null;
-      doneMessages = [];
-      failed = null;
-      let willRetry = false;
-      // 溢出错误条延迟裁决:pi 契约里 error 恒由 agent_end 紧随 done 收尾,
-      // 到 done 才能判定是否压缩重试——重试则这条错误条与本次
-      // message-complete 都是噪音(重试续同一气泡),丢弃;不重试在 done
-      // 前补播,保序。
-      let deferredError: SseOut[] | null = null;
-      const attemptTransform = overflowRetried
-        ? makeWindowTransform(
-            // 溢出兜底重试：窗口预算再收紧（1.2.7 FORCE 口径改走窗口置换）。
-            {
-              contextWindow,
-              systemPromptChars: systemPrompt.length,
-              targetRatio: WINDOW_OVERFLOW_RETRY_RATIO,
-              persistedMessageCount: history.length,
-              pinnedRanges: () => getRecallPins(turnSessionId),
-            },
-            onCompactMark,
-          )
-        : transformContext;
-      for await (const event of runLoop({
-        ...(decisionPromptMessage
-          ? { messages: [decisionPromptMessage] }
-          : promptContent
-            ? { messages: [{ role: 'user', content: promptContent, timestamp: Date.now() } as AgentMessage] }
-            : { prompt: promptText }),
-        history,
-        systemPrompt,
-        model: resolution.model,
-        models: resolution.models,
-        getApiKey: resolution.getApiKey,
-        tools,
-        signal: abort.signal,
-        beforeToolCall,
-        afterToolCall,
-        transformContext: attemptTransform,
-        // W1 steering(纠偏档):闭包由 startPiTurn 构造注入(B6 补 wire +
-        // B5 归属登记都在构造点);pi 在 turn 间轮询,返回 [] = 无注入。
-        getSteeringMessages,
-        // k3 等 reasoning 模型开 thinking(v1 固定 low 档;thinkingLevelMap 在 pi 目录)。
-        reasoning: resolution.model.reasoning ? 'low' : undefined,
-      })) {
-        if (event.type === 'text-delta') fullText += event.delta;
-        if (event.type === 'tool-call') toolCallCount += 1;
-        if (event.type === 'error') failed = event.error;
-        if (event.type === 'done') {
-          doneMessages = event.messages;
-          const lastAssistant = [...event.messages].reverse().find((m) => m.role === 'assistant');
-          if (lastAssistant?.usage) {
-            const u = lastAssistant.usage;
-            lastUsage = { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite };
-          }
-          // stopReason=length = output 预算截断（thinking 烧穿的直接证据）
-          if (lastAssistant && (lastAssistant as { stopReason?: string }).stopReason === 'length') hitOutputLimit = true;
-          willRetry = !overflowRetried && !!failed && !abort.signal.aborted
-            && !!lastAssistant && isContextOverflow(lastAssistant, contextWindow);
-        }
-        if (event.type === 'error') {
-          // 用户主动中断(Esc/stop)的 turn 收尾错误不上屏——中断分隔线已告知,
-          // 红色 "This operation was aborted" 错误条是纯噪音(活体实测);
-          // 非中断错误延迟到 done 裁决(溢出重试则丢弃)。
-          if (!abort.signal.aborted) deferredError = mapLoopEventToSse(event, { model: resolution.modelId, startedAt });
-          continue;
-        }
-        if (event.type === 'done') {
-          if (willRetry) continue;
-          if (deferredError) {
-            for (const sse of deferredError) broadcastLine(sse.event, sse.data);
-            deferredError = null;
-          }
-        }
-        for (const sse of mapLoopEventToSse(event, { model: resolution.modelId, startedAt })) {
-          broadcastLine(sse.event, sse.data);
-        }
-      }
-      if (!willRetry) {
-        // 防御:流异常结束(无 done)时补播延迟的错误条,不吞错。
-        if (deferredError) for (const sse of deferredError) broadcastLine(sse.event, sse.data);
-        break;
-      }
-      overflowRetried = true;
-      console.warn(`[pi-engine] 上下文溢出(${failed ?? 'unknown'}),强制压缩后重试本 turn(限 1 次)`);
-    }
-
-    // 落终态:assistant 气泡内容 + 会话续存(done.messages 只含新增,无重复)。
-    // B3:续存目标 = 起跑快照线,不是 this.sessionId(中途换线不串线)。
-    assistantMessage.content = fullText;
-    // 1.5.3 校准学习:仅未压缩轮次(压缩轮 usage 是裁后体量,学进去系数
-    // 会塌)。真实 API usage ÷ 同内容启发式估算——分子(末次 LLM 调用实测
-    // input)含当轮新增消息,分母也必须含(history + doneMessages),否则
-    // 口径错位比值恒 >1,工具密集轮顶到钳位。钳 [0.8, 6] 防离群,
-    // 经 appendLoopMessages meta 落盘供下轮 evaluateCompaction 乘用。
-    let learnedCalibration: number | undefined;
-    if (lastUsage && !compactedThisTurn) {
-      const heuristic = estimateMessagesTokens([...history, ...doneMessages], systemPrompt.length);
-      const real = lastUsage.input + lastUsage.cacheRead + lastUsage.cacheWrite;
-      if (heuristic > 0 && real > 0) {
-        const c = real / heuristic;
-        if (Number.isFinite(c)) learnedCalibration = Math.min(6, Math.max(0.8, c));
-      }
-    }
-    if (doneMessages.length > 0) {
-      // 轨迹完整性去重:doneMessages[0] 与起跑即落盘的 user 相同(role+
-      // content)→ 丢弃,文件里 user 恰好一次(完成轮与旧版同序同内容)。
-      // 起跑写失败(promise=false)或 doneMessages[0] 不是该 user(防呆:
-      // pi 契约外形态)则全量照写——宁可重复一条 user,也不丢用户消息。
-      let batch = doneMessages;
-      const rec = this.turnStartPersisted;
-      if (rec && rec.sessionId === turnSessionId) {
-        this.turnStartPersisted = null;
-        const startOk = await rec.promise;
-        const first = batch[0] as { role?: string; content?: unknown };
-        if (startOk && first?.role === 'user' && sameMessageContent(first.content, rec.content)) {
-          batch = batch.slice(1);
-        }
-      }
-      if (batch.length > 0) {
-        await persistTrajectory(
-          turnSessionId,
-          batch,
-          { model: resolution.modelId, providerId: resolution.providerId, tokenCalibration: learnedCalibration },
-          'turn 收尾',
-        );
-      }
-    }
-
-    // context-usage(与 SDK 路径同一事件、同一 computeContextUsage 归一化)。
-    if (lastUsage) {
-      const usage = computeContextUsage({
-        occupiedTokens: lastUsage.input + lastUsage.cacheRead,
-        runtimeWindow: resolution.model.contextWindow || null,
-        source: 'builtin',
-        model: resolution.modelId,
-        lookupWindow: () => resolution.model.contextWindow || null,
-      });
-      broadcast('chat:context-usage', { ...usage, sessionId: turnSessionId }, { line: turnSessionId });
-    }
-
-    // M4c — turn 完成点挂点(蒸馏弧/标题;原 SDK turn 完成处的同等埋点)。
-    // 1) 自动标题:火 forget,失败不影响 turn(turn-hooks 契约)。
-    firePostTurnTitleHook(turnSessionId, resolution.modelId, input.providerEnv);
-    // 2) 能力缺口事件(WORK_LOOP §5):幻觉工具被 boundary 白名单拦截 /
-    //    上游报 unknown skill/tool → gap_events(懒加载 store,静默失败)。
-    this.recordGapEvents(failed, blockedToolNames, turnSessionId);
-
-    if (failed && !abort.signal.aborted) {
-      console.error(`[pi-engine] turn 失败: ${failed}`);
-    }
-
-    // 1.6.9 #1：turn 空产出检测与自动续跑——零可见文本 + 零工具调用且非失败
-    // 非中断（thinking 烧穿 output 预算的假死形态：实机事故 9.8h 假死）。
-    // 自动续跑上限 2 连，超出停止并明确报错上屏（不再静默）。
-    const emptyTurn = fullText.trim() === '' && toolCallCount === 0 && !failed && !abort.signal.aborted;
-    this.emptyTurnStreak = emptyTurn ? this.emptyTurnStreak + 1 : 0;
-    this.pendingEmptyContinuation = emptyTurn && this.emptyTurnStreak <= EMPTY_TURN_CONTINUE_LIMIT;
-    emitTurnMetrics({
-      turnId: turnSessionId,
-      scenario: scenario.type,
-      envId: env?.id ?? 'none',
-      providerId: resolution.providerId ?? 'unknown',
-      modelId: resolution.modelId,
-      status: failed ? 'error' : abort.signal.aborted ? 'skipped' : 'ok',
-      durationMs: Date.now() - startedAt,
-      historyMessages: history.length,
-      newMessages: doneMessages.length,
-      toolCalls: toolCallCount,
-      promptChars: systemPrompt.length,
-      assembleMs,
-      historyLoadMs,
-      compacted: compactedThisTurn,
-      emptyTurn,
-      continued: this.pendingEmptyContinuation,
-      hitOutputLimit,
-      domain,
-      usage: lastUsage ?? undefined,
-      sections: promptSections,
+      resolution,
+      toolNames,
+      broadcastEvents,
+      sessionId,
+      ...(domain !== undefined ? { domain } : {}),
+      getAnchorMessageId,
+      ...(workspaceAnchor !== undefined ? { workspaceAnchor } : {}),
+      agentDir: this.agentDir,
+      pendingBgNotes: this.pendingBgNotes,
     });
-    if (emptyTurn && !this.pendingEmptyContinuation) {
-      const limitNote = hitOutputLimit ? '（stopReason=length：output 预算截断，thinking 烧穿的直接证据）' : '';
-      broadcast('chat:message-error',
-        `连续 ${this.emptyTurnStreak} 回合无可见产出${limitNote}——已停止自动续跑；请换模型或降 thinking 档后重试`,
-        { line: turnSessionId });
-    }
   }
 
   /**
@@ -1969,29 +802,7 @@ class ChatEngine {
    * B3(1.2.6):context 由调用方传入 turn 起跑快照线,不动态读 this.sessionId。
    */
   private recordGapEvents(failed: string | null, blockedToolNames: string[], turnSessionId: string): void {
-    const gaps: Array<{ gapKey: string; detail: string }> = [];
-    for (const name of blockedToolNames) {
-      gaps.push({ gapKey: `hallucinated-tool:${name}`, detail: `模型调用了未注册工具 "${name}"(boundary 白名单拦截)` });
-    }
-    if (failed) {
-      const unknownCap = /unknown\s+(skill|tool)\s*[:\s]\s*([^\s;.'"()]+)/i.exec(failed);
-      const toolNotFound = /tool\s+not\s+found/i.test(failed);
-      if (unknownCap) {
-        gaps.push({ gapKey: `unknown-${unknownCap[1].toLowerCase()}:${unknownCap[2]}`, detail: failed.slice(0, 500) });
-      } else if (toolNotFound) {
-        gaps.push({ gapKey: `tool-not-found:${failed.slice(0, 60)}`, detail: failed.slice(0, 500) });
-      }
-    }
-    for (const gap of gaps) {
-      void import('../memory/store')
-        .then((m) => m.logGapEvent({
-          gapKey: gap.gapKey,
-          detail: gap.detail,
-          context: turnSessionId,
-          resolution: 'abandoned',
-        }))
-        .catch(() => { /* 缺口记录失败静默——主流程优先 */ });
-    }
+    writeGapEvents(failed, blockedToolNames, turnSessionId);
   }
 
   /** B2(1.2.6):引擎当前线的只读快照(cron 无 sessionId 时「跟随当前线」
@@ -2111,8 +922,12 @@ class ChatEngine {
     // P3b 修复：headless 铸造新线即登 owner（与交互线同一纪律——归属
     // 只在 persistEnvSessionLine 写的话，headless 线永远「归属未知」）。
     // 仅 token actor 才写归属（local 的线保持「归属未知」旧语义）。
-    if (!options.loopSessionId && currentActor().source === 'token') {
-      await ensureLineOwner(loopSessionId, currentActor().name);
+    if (!options.loopSessionId) {
+      await claimLineOwner({
+        lineId: loopSessionId,
+        actorName: currentActor().name,
+        actorIsToken: currentActor().source === 'token',
+      });
     }
     const resolution = input.providerEnv
       ? resolveLoopModelFromEnv(input.providerEnv, input.model ?? '')
@@ -2404,8 +1219,7 @@ class ChatEngine {
     const loopId = await ensureMetaLoopLine(metaId);
     if (!loopId) return false;
     const stored = loadLoopSession(loopId);
-    this.queue = [];
-    this.steering = [];
+    this.queues.clear();
     this.sessionId = loopId;
     this.boundSessionMetaId = metaId;
     // B10(1.2.6):切换即写配置面会话标识(getSessionId 的消费者——cron
@@ -2450,10 +1264,9 @@ class ChatEngine {
     // (选定已落盘,返回错误由调用方上抛,重选即愈合)。
     if (this.busy) return { ok: false, error: '响应进行中,先 Esc 停止再切换环境' };
     // P3b:归属段解析——选定/切线按调用方 actor 找线(私有键 → 共享键 → 旧键)。
-    const line = getEnvSessionLine(loadEnvSessionsMap(), this.agentDir, envKey, { actor: currentActor().name });
+    const line = resolveBoundLine({ workspace: this.agentDir, envKey, actor: currentActor().name });
     const stored = line ? loadLoopSession(line.loopSessionId) : null;
-    this.queue = [];
-    this.steering = [];
+    this.queues.clear();
     this.messageSeq = 0;
     this.streamingAssistantId = null;
     this.systemInitInfo = null;
@@ -2470,9 +1283,11 @@ class ChatEngine {
       // 未绑环境映射的线永远「归属未知」（全员可读、share 仅 reviewer）。
       // 仅 token actor 才写归属——local（单机/auth 关闭）的线保持「归属未知」
       // 旧语义（legacy：全员可读、operator+ 可写），单机行为逐字节不变。
-      if (currentActor().source === 'token') {
-        await ensureLineOwner(this.sessionId, currentActor().name);
-      }
+      await claimLineOwner({
+        lineId: this.sessionId,
+        actorName: currentActor().name,
+        actorIsToken: currentActor().source === 'token',
+      });
       console.log(`[pi-engine] 环境分线 → 新线 ${envKey}(loop=${this.sessionId})`);
     }
     // B10(1.2.6):切线即写配置面会话标识——有绑定写 meta id,无绑定(新线/
@@ -2493,16 +1308,15 @@ class ChatEngine {
    *  steering 队列(逐条 chat:steering-cancelled,与 FIFO 同)+ abort 当前 turn。 */
   stopPiChat(): boolean {
     let acted = false;
-    for (const item of this.queue) {
+    const { fifo, steering } = this.queues.clearAndDrain();
+    for (const item of fifo) {
       broadcast('queue:cancelled', { queueId: item.queueId, sessionId: this.sessionId }, { line: this.sessionId });
       acted = true;
     }
-    this.queue = [];
-    for (const item of this.steering) {
+    for (const item of steering) {
       broadcast('chat:steering-cancelled', { queueId: item.queueId, sessionId: this.sessionId }, { line: this.sessionId });
       acted = true;
     }
-    this.steering = [];
     if (this.busy && this.currentAbort) {
       this.currentAbort.abort();
       // P3a 刻意不带 sessionId:payload 恒为 null,改成对象即破坏现有客户端
@@ -2518,35 +1332,15 @@ class ChatEngine {
 
   /** /chat/queue/cancel 的 pi 路径:移除排队项(FIFO 或 steering)并广播取消。 */
   cancelPiQueueItem(queueId: string): string | null {
-    const idx = this.queue.findIndex((item) => item.queueId === queueId);
-    if (idx >= 0) {
-      const [item] = this.queue.splice(idx, 1);
-      broadcast('queue:cancelled', { queueId, sessionId: this.sessionId }, { line: this.sessionId });
-      return item.input.text;
-    }
-    const steeringIdx = this.steering.findIndex((item) => item.queueId === queueId);
-    if (steeringIdx >= 0) {
-      const [item] = this.steering.splice(steeringIdx, 1);
-      broadcast('chat:steering-cancelled', { queueId, sessionId: this.sessionId }, { line: this.sessionId });
-      return item.input.text;
-    }
-    return null;
+    const hit = this.queues.cancel(queueId);
+    if (!hit) return null;
+    broadcast(hit.kind === 'fifo' ? 'queue:cancelled' : 'chat:steering-cancelled', { queueId, sessionId: this.sessionId }, { line: this.sessionId });
+    return hit.item.input.text;
   }
 
   /** /chat/queue/status 的 pi 路径:FIFO 排队 + steering 队列(kind 区分)。 */
   getPiQueueStatus(): Array<{ id: string; messagePreview: string; kind: 'fifo' | 'steering' }> {
-    return [
-      ...this.queue.map((item) => ({
-        id: item.queueId,
-        messagePreview: item.input.text.trim().slice(0, 100),
-        kind: 'fifo' as const,
-      })),
-      ...this.steering.map((item) => ({
-        id: item.queueId,
-        messagePreview: item.input.text.trim().slice(0, 100),
-        kind: 'steering' as const,
-      })),
-    ];
+    return this.queues.status();
   }
 
   /** /chat/reset 的 pi 路径:新会话 id + 清状态(loop-sessions 旧文件保留,可审计)。
@@ -2554,14 +1348,13 @@ class ChatEngine {
    *  或 sidecar 重启的 restore 会按旧绑定把 reset 前的历史整个复活(活体发现)。 */
   resetPiChat(): void {
     if (this.currentAbort) this.currentAbort.abort();
-    for (const item of this.queue) {
+    const { fifo, steering } = this.queues.clearAndDrain();
+    for (const item of fifo) {
       broadcast('queue:cancelled', { queueId: item.queueId, sessionId: this.sessionId }, { line: this.sessionId });
     }
-    this.queue = [];
-    for (const item of this.steering) {
+    for (const item of steering) {
       broadcast('chat:steering-cancelled', { queueId: item.queueId, sessionId: this.sessionId }, { line: this.sessionId });
     }
-    this.steering = [];
     this.pendingBgNotes = []; // 1.6.7 R2：reset 清场，bg 通知不跨会话残留
     this.pendingMissionNotes = []; // 1.6.8 M1：mission 通知同理
     this.emptyTurnStreak = 0; // 1.6.9 #1：空产出计数清场
@@ -2580,7 +1373,12 @@ class ChatEngine {
     // 1.1.6 #4:同步清当前环境键的分线映射——否则 reset 后按映射恢复会把
     // reset 前的历史整个复活(与上面摘 loopSessionId 绑定同一类活体事故)。
     // P3b:按本线归属段清(共享线清 shared 键;新旧键同清,防旧键回读复活)。
-    void removeEnvSessionLine(this.agentDir, this.currentEnvKey, undefined, this.lineSegment()).catch(
+    void removeLineMapping({
+      workspace: this.agentDir,
+      envKey: this.currentEnvKey,
+      lineId: this.sessionId,
+      actorName: currentActor().name,
+    }).catch(
       (err) => console.warn('[pi-engine] reset 清 env-sessions 映射失败:', err),
     );
     this.sessionId = newLoopSessionId();
@@ -2588,11 +1386,13 @@ class ChatEngine {
     // P3b 修复：reset 铸造新线即登 owner（sync 方法——fire-and-forget；
     // 毫秒级原子写，紧随其后的 share/读请求到达时已就位）。仅 token actor
     // 才写归属（local 的线保持「归属未知」旧语义，单机逐字节不变）。
-    if (currentActor().source === 'token') {
-      void ensureLineOwner(this.sessionId, currentActor().name).catch(
-        (err) => console.warn('[pi-engine] reset 登记线 owner 失败:', err),
-      );
-    }
+    void claimLineOwner({
+      lineId: this.sessionId,
+      actorName: currentActor().name,
+      actorIsToken: currentActor().source === 'token',
+    }).catch(
+      (err) => console.warn('[pi-engine] reset 登记线 owner 失败:', err),
+    );
     // B10(1.2.6):reset 后引擎已离开旧 meta——配置面会话标识置新随机值
     // (对齐 initializeAgent 占位语义),cron 回报不再拿到僵尸 id。
     setActiveSessionId(randomUUID());
@@ -2651,7 +1451,7 @@ class ChatEngine {
     const note = `[系统] 本会话任务形态已设为「${label}」——后续工作按该形态打法执行（系统提示 <zhishi-mission> 段可见细节）。`;
     if (this.busy) {
       const queueId = randomUUID();
-      this.steering.push({ queueId, input: { text: note }, grounding: '' });
+      this.queues.pushSteering({ queueId, input: { text: note }, grounding: '' });
       broadcast('chat:steering-added', { queueId, messageText: note.slice(0, 100), sessionId: this.sessionId }, { line: this.sessionId });
     } else {
       this.pendingMissionNotes.push(note);
@@ -2743,9 +1543,11 @@ class ChatEngine {
     this.sessionId = forkId;
     // P3b 修复：fork 铸造新线即登 owner（forker = 新线的归属人）。
     // 仅 token actor 才写归属（local 的线保持「归属未知」旧语义）。
-    if (currentActor().source === 'token') {
-      await ensureLineOwner(this.sessionId, currentActor().name);
-    }
+    await claimLineOwner({
+      lineId: this.sessionId,
+      actorName: currentActor().name,
+      actorIsToken: currentActor().source === 'token',
+    });
     this.boundSessionMetaId = null; // 首条消息时 ensureSessionBound 建新 meta
     // B10(1.2.6):fork 换血后尚无绑定——同 reset,配置面标识置新随机值。
     setActiveSessionId(randomUUID());
@@ -2772,204 +1574,75 @@ class ChatEngine {
 // 调用点零改动。
 // ---------------------------------------------------------------------------
 
-const engines = new Map<string, ChatEngine>();
-/** per-actor 活跃线指针(actor 名 → loopSessionId)。缺省解析见
- *  getActiveLoopSessionIdForActor(指针 → 环境分线映射按 actor → 启动线)。 */
-const activeLines = new Map<string, string>();
-/** 测试专用：清空引擎注册表与 per-actor 活跃指针并重铸启动引擎——
- * P3b 多引擎后，用例里经 busy 安全切换等路径创建的额外线引擎不再随
- * initPiChatEngine 泄漏到下一个用例（测试卫生）。 */
+// W4：引擎注册表状态/逻辑抽到 loop/engine-registry.ts；此处注入 ChatEngine 工厂并保留既有导出面。
+const registry = new EngineRegistry(() => new ChatEngine());
+
+export type { LineAddress };
+
 export function __resetEngineRegistryForTests(): void {
-  engines.clear();
-  activeLines.clear();
-  bootEngine = new ChatEngine();
-  engines.set(bootEngine.getPiSessionId(), bootEngine);
+  registry.resetKeepAgentDir();
 }
 
-/** 启动引擎(initPiChatEngine 初始化的那台;注册表换键时随之重指)。 */
-let bootEngine = new ChatEngine();
-engines.set(bootEngine.getPiSessionId(), bootEngine);
-/** 注册表工作区(initPiChatEngine 捕获;惰性建引擎的 agentDir)。 */
-let registryAgentDir = '';
+export function __resetEnginesForTests(): void {
+  registry.resetForTests();
+}
 
-/**
- * 某 actor 的当前线:① 显式指针;② 环境分线映射按 actor 归属段解析
- * (私有键 → 共享键 → 旧键);③ 启动线(单用户兜底——本机模式恒到此,
- * 与 1.8.6 逐字节相同)。
- *
- * ③ 的团队模式修正（2026-09-29 冒烟实测揪出）：启动引擎的线会被人 reset
- * 换血（boot 引擎原地换 sessionId）——若换血后的线登记在**别人**名下
- * （alice reset 出的私有线），无指针的 bob 会把「别人的私有线」当自己的
- * 当前线继承（SSE 对 callerLine 跳过读权限检查 = 直接进 live 视图）。所以
- * 兜底线在「归属是别人的私有线」时不继承：为该 actor 铸一条他自己的私有线
- * （懒铸造,写入指针;归属未知旧线照旧继承——legacy 语义）。
- */
 export function getActiveLoopSessionIdForActor(actorName: string): string {
-  const pointed = activeLines.get(actorName);
-  if (pointed) return pointed;
-  if (registryAgentDir) {
-    const envKey = resolveSessionEnvKey(registryAgentDir);
-    const line = getEnvSessionLine(loadEnvSessionsMap(), registryAgentDir, envKey, { actor: actorName });
-    if (line) return line.loopSessionId;
-  }
-  const bootLine = bootEngine.getPiSessionId();
-  const bootOwnership = getLineOwnership(bootLine);
-  if (bootOwnership?.owner && bootOwnership.owner !== actorName && !bootOwnership.shared) {
-    const fresh = newLoopSessionId();
-    void ensureLineOwner(fresh, actorName).catch(
-      (err) => console.warn('[pi-engine] 懒铸造 actor 私有线登记 owner 失败:', err),
-    );
-    activeLines.set(actorName, fresh);
-    return fresh;
-  }
-  return bootLine;
+  return registry.activeLineForActor(actorName);
 }
 
-/** 当前线 id(调用方 actor 的活跃线;无 ALS 帧 = local)——按线寻址的
- *  「当前线」判定源。 */
 export function getActiveLoopSessionId(): string {
-  return getActiveLoopSessionIdForActor(currentActor().name);
+  return registry.activeLine();
 }
 
-/** 按线取引擎,没有则惰性创建(盘上有 transcript,initForLine 同步装载)。 */
 function getOrCreateEngine(loopSessionId: string): ChatEngine {
-  const existing = engines.get(loopSessionId);
-  if (existing) {
-    existing.markUsed();
-    return existing;
-  }
-  const created = new ChatEngine();
-  created.initForLine(registryAgentDir, loopSessionId);
-  created.markUsed();
-  engines.set(loopSessionId, created);
-  return created;
+  return registry.getOrCreate(loopSessionId) as ChatEngine;
 }
 
-/** 注册表活跃引擎(调用方 actor 的当前线;缺引擎惰性创建)。 */
 function getActiveEngine(): ChatEngine {
-  return getOrCreateEngine(getActiveLoopSessionId());
+  return registry.getActive() as ChatEngine;
 }
 
-/** 某线上是否有 live 引擎(SSE 按线分流的探针;/api/session-state 的诚实回报源)。 */
 export function hasLiveEngine(loopSessionId: string): boolean {
-  return engines.has(loopSessionId);
+  return registry.hasLive(loopSessionId);
 }
 
-/** live 引擎的只读访问(不创建)——/api/session-state、/chat/queue/status 的
- *  按线回报。无线/无引擎 → undefined。 */
 export function getLiveEngineState(loopSessionId: string): {
   sessionState: string;
   queue: Array<{ id: string; messagePreview: string; kind: 'fifo' | 'steering' }>;
 } | undefined {
-  const engine = engines.get(loopSessionId);
-  if (!engine) return undefined;
-  return { sessionState: engine.getPiAgentState().sessionState, queue: engine.getPiQueueStatus() };
+  return registry.liveState(loopSessionId);
 }
 
-/** 换线类操作(init/switch/switchEnvSession/reset/fork)后重同步注册表键:
- *  只重挂本引擎(P3b 多引擎并存,别的线不动)。per-actor 活跃指针不在这里
- *  动——别的 actor 可能正指着被换走的旧线(下次访问惰性重建即可);调用方
- *  自己的指针由各 switch facade 显式改指(activeLines.set)。 */
 function syncEngineRegistry(engine: ChatEngine): void {
-  const current = engine.getPiSessionId();
-  for (const [key, value] of Array.from(engines.entries())) {
-    if (value === engine && key !== current) engines.delete(key);
-  }
-  engines.set(current, engine);
+  registry.sync(engine);
 }
 
-/** 按线寻址的归属判定:'active' 有 live 引擎(live 视图/控制按今日语义);
- *  'known' 盘上存在的既有线(只读历史视图/惰性起引擎);
- *  'unknown' 无此线(404)。 */
-export type LineAddress = 'active' | 'known' | 'unknown';
 export function resolveLineAddress(loopSessionId: string): LineAddress {
-  if (engines.has(loopSessionId)) return 'active';
-  return existsSync(loopSessionFile(loopSessionId, defaultLoopSessionDir())) ? 'known' : 'unknown';
+  return registry.lineAddress(loopSessionId);
 }
 
-/**
- * 控制请求的目标线：显式 sessionId 优先；旧调用方缺省时沿用 per-actor 当前线。
- * 显式寻址只决定路由，读写权限仍由路由上的 canReadLine/canWriteLine 判定。
- */
 export function resolveControlLine(sessionId: unknown): string {
-  if (typeof sessionId === 'string' && sessionId.trim()) return sessionId.trim();
-  return getActiveLoopSessionId();
+  return registry.controlLine(sessionId);
 }
 
-/**
- * 按线寻址闸：缺省/当前线/已存在的其他线均放行；只有未知线返回结构化错误。
- * 已存在的非当前线由调用方直接取对应 per-line 引擎，不再改写共享活跃指针。
- */
 export function controlLineGate(
   sessionId: unknown,
 ): { error: 'line_not_active'; activeSessionId: string; requestedSessionId: string } | null {
-  if (typeof sessionId !== 'string' || sessionId === '') return null;
-  const active = getActiveLoopSessionId();
-  if (sessionId === active || resolveLineAddress(sessionId) !== 'unknown') return null;
-  return { error: 'line_not_active', activeSessionId: active, requestedSessionId: sessionId };
+  return registry.controlLineGate(sessionId);
 }
 
-// ---------------------------------------------------------------------------
-// 空闲回收(P3b 第三步):引擎闲置超阈值即 dispose——transcript 全量在盘上
-// (loop-sessions/*.jsonl),回收不丢历史;下次访问 getOrCreateEngine 惰性重建。
-// busy(turn 进行中)的引擎永不回收。阈值:ZHISHI_ENGINE_IDLE_EVICT_MINUTES
-// > config engineIdleEvictMinutes > 默认 30 分钟。
-// ---------------------------------------------------------------------------
-
-const DEFAULT_ENGINE_IDLE_EVICT_MINUTES = 30;
-
-function engineIdleEvictMs(): number {
-  const envRaw = Number(process.env.ZHISHI_ENGINE_IDLE_EVICT_MINUTES);
-  if (Number.isFinite(envRaw) && envRaw > 0) return envRaw * 60_000;
-  const configRaw = Number((loadConfig() as { engineIdleEvictMinutes?: unknown }).engineIdleEvictMinutes);
-  if (Number.isFinite(configRaw) && configRaw > 0) return configRaw * 60_000;
-  return DEFAULT_ENGINE_IDLE_EVICT_MINUTES * 60_000;
-}
-
-/** sweep 一轮:闲置超阈值的非 busy 引擎 dispose(返回回收的线 id;测试直调)。 */
 export function sweepIdleEngines(now: number = Date.now()): string[] {
-  const evictMs = engineIdleEvictMs();
-  const evicted: string[] = [];
-  for (const [line, engine] of Array.from(engines.entries())) {
-    if (engine.isEngineBusy()) continue; // turn 进行中永不回收
-    if (engine.idleMs(now) < evictMs) continue;
-    engines.delete(line);
-    evicted.push(line);
-    console.log(`[pi-engine] 空闲回收 loop=${line}(闲置 ${Math.round(engine.idleMs(now) / 60_000)}min ≥ 阈值 ${Math.round(evictMs / 60_000)}min;transcript 在盘上,下次访问惰性重建)`);
-  }
-  return evicted;
+  return registry.sweep(now);
 }
 
-let evictTimer: ReturnType<typeof setInterval> | null = null;
-
-/** 启动周期 sweep(initPiChatEngine 调用一次;unref 不拖住事件循环)。 */
-function startEngineEvictionTimer(): void {
-  if (evictTimer) return;
-  evictTimer = setInterval(() => sweepIdleEngines(), 60_000);
-  evictTimer.unref?.();
+export async function initPiChatEngine(dir: string): Promise<void> {
+  await registry.init(dir);
 }
 
-/** 测试复位:清空注册表与活跃指针,重造启动引擎(各测试文件隔离用)。 */
-export function __resetEnginesForTests(): void {
-  engines.clear();
-  activeLines.clear();
-  bootEngine = new ChatEngine();
-  engines.set(bootEngine.getPiSessionId(), bootEngine);
-  registryAgentDir = '';
+function engineForLine(loopSessionId?: string): ChatEngine {
+  return registry.engineForLine(loopSessionId) as ChatEngine;
 }
-
-// P3b:SSE 按线分流的探针注入——「有 live 引擎的线」的事件只送达该线订阅者;
-// 无引擎的线(headless cron/auto-run、已空闲回收)回退全局 fan-out(1.8.6
-// 语义逐字节保持)。sse 是底层模块,探针由本模块反向注入,防静态环。
-__setLineLiveProbe((line) => engines.has(line));
-
-// ---------------------------------------------------------------------------
-// facade(1.1.7 ② 收拢;1.8.7 P3a 经注册表取活跃引擎)：缺省沿用 per-actor
-// 活跃线；2.2 起可选 loopSessionId 显式取线，供多 TUI 窗口独立寻址。
-// 换线类 facade 委托后 syncEngineRegistry；显式调用不改共享活跃指针。
-// 纯函数(resolveSessionEnv/resolveSessionEnvKey/
-// getEnvSessionBinding)不碰实例状态,已在上方按原样导出,不在此委托。
-// ---------------------------------------------------------------------------
 
 export function resolveLoopEngine(
   env: NodeJS.ProcessEnv = process.env,
@@ -2982,27 +1655,15 @@ export function isPiEngine(env: NodeJS.ProcessEnv = process.env): boolean {
   return getActiveEngine().isPiEngine(env);
 }
 
-export async function initPiChatEngine(dir: string): Promise<void> {
-  registryAgentDir = dir;
-  await bootEngine.initPiChatEngine(dir);
-  syncEngineRegistry(bootEngine);
-  // per-actor 指针缺省:启动 actor(local)指到启动线。
-  activeLines.set('local', bootEngine.getPiSessionId());
-  // P3b:空闲回收周期 sweep(unref,不拖住事件循环)。
-  startEngineEvictionTimer();
-}
-
-function engineForLine(loopSessionId?: string): ChatEngine {
-  return loopSessionId ? getOrCreateEngine(loopSessionId) : getActiveEngine();
-}
-
 /** 创建一条独立空线，不改任何 actor 的活跃指针。空 transcript 保证闲置回收后仍可首发。 */
 export async function createPiSession(): Promise<string> {
   const loopSessionId = newLoopSessionId();
   await appendLoopMessages(loopSessionId, []);
-  if (currentActor().source === 'token') {
-    await ensureLineOwner(loopSessionId, currentActor().name);
-  }
+  await claimLineOwner({
+    lineId: loopSessionId,
+    actorName: currentActor().name,
+    actorIsToken: currentActor().source === 'token',
+  });
   getOrCreateEngine(loopSessionId);
   return loopSessionId;
 }
@@ -3072,7 +1733,7 @@ export function injectPiDecision(decision: {
   note?: string;
   expertRefs?: string[];
 }): Promise<{ success: boolean; error?: string }> {
-  const target = engines.get(decision.sessionId);
+  const target = registry.getLive(decision.sessionId) as ChatEngine | undefined;
   if (target) {
     target.markUsed();
     return target.injectDecision(decision);
@@ -3104,7 +1765,7 @@ export async function switchPiSession(metaId: string): Promise<boolean> {
   // 幂等命中(同一会话)sessionId 不变,sync 是无害 no-op;换线后重同步键,
   // 调用方活跃指针改指新线(别的 actor 的指针不动——他们的线惰性重建)。
   syncEngineRegistry(engine);
-  if (switched) activeLines.set(currentActor().name, engine.getPiSessionId());
+  if (switched) registry.setActiveLine(currentActor().name, engine.getPiSessionId());
   return switched;
 }
 
@@ -3126,17 +1787,17 @@ export async function switchEnvSession(
     if (result.ok && sourceLoopSessionId && active.getPiMessages().length === 0) {
       await appendLoopMessages(active.getPiSessionId(), []);
     }
-    if (result.ok && !sourceLoopSessionId) activeLines.set(actor, active.getPiSessionId());
+    if (result.ok && !sourceLoopSessionId) registry.setActiveLine(actor, active.getPiSessionId());
     return { ...result, sessionId: active.getPiSessionId() };
   }
   // 2.0.2 busy 安全切换：P3b 起服务端本就是多引擎（engines 按 loopSessionId
   // 并存、busy 永不回收）——busy 闸挡的一直是「迁移式实现」本身（引擎=线绑定，
   // 迁移=打断在跑 turn），不是多线能力。修正：不迁移在跑的活跃引擎，目标线
   // 取/建独立引擎接管；显式按线调用不改活跃指针，旧调用保持原语义。
-  if (!registryAgentDir || normalizeWorkspaceKey(workspace) !== normalizeWorkspaceKey(registryAgentDir)) {
+  if (!registry.agentDir || normalizeWorkspaceKey(workspace) !== normalizeWorkspaceKey(registry.agentDir)) {
     return { ok: true, sessionId: active.getPiSessionId() }; // 别的 workspace 的选定：本实例不动（同老口径）
   }
-  const line = getEnvSessionLine(loadEnvSessionsMap(), registryAgentDir, envKey, { actor });
+  const line = getEnvSessionLine(loadEnvSessionsMap(), registry.agentDir, envKey, { actor });
   const target = getOrCreateEngine(line?.loopSessionId ?? newLoopSessionId());
   const result = await target.switchEnvSession(workspace, envKey);
   if (!result.ok) return { ...result, sessionId: target.getPiSessionId() };
@@ -3144,7 +1805,7 @@ export async function switchEnvSession(
   if (sourceLoopSessionId && target.getPiMessages().length === 0) {
     await appendLoopMessages(target.getPiSessionId(), []);
   } else if (!sourceLoopSessionId) {
-    activeLines.set(actor, target.getPiSessionId());
+    registry.setActiveLine(actor, target.getPiSessionId());
   }
   return { ...result, sessionId: target.getPiSessionId() };
 }
@@ -3193,7 +1854,7 @@ export function resetPiChat(loopSessionId?: string): string {
       (err) => console.warn('[pi-engine] reset 空 transcript 落盘失败:', err),
     );
   } else {
-    activeLines.set(currentActor().name, engine.getPiSessionId());
+    registry.setActiveLine(currentActor().name, engine.getPiSessionId());
   }
   return engine.getPiSessionId();
 }
@@ -3206,6 +1867,6 @@ export async function forkPiChat(messageId: string, loopSessionId?: string): Pro
   const engine = engineForLine(loopSessionId);
   const result = await engine.forkPiChat(messageId);
   syncEngineRegistry(engine);
-  if (result.success && !loopSessionId) activeLines.set(currentActor().name, engine.getPiSessionId());
+  if (result.success && !loopSessionId) registry.setActiveLine(currentActor().name, engine.getPiSessionId());
   return result;
 }

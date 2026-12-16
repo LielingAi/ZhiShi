@@ -24,46 +24,6 @@ type Envelope struct {
 // Kind 是事件名。sidecar 的事件名是契约的一部分，客户端按名路由。
 type Kind string
 
-const (
-	KindInit            Kind = "chat:init"
-	KindMessageReplay   Kind = "chat:message-replay"
-	KindMessageChunk    Kind = "chat:message-chunk"
-	KindMessageComplete Kind = "chat:message-complete"
-	KindMessageError    Kind = "chat:message-error"
-	KindMessageStopped  Kind = "chat:message-stopped"
-	KindThinkingStart   Kind = "chat:thinking-start"
-	KindThinkingChunk   Kind = "chat:thinking-chunk"
-	KindThinkingDone    Kind = "chat:thinking-complete"
-	KindToolUseStart    Kind = "chat:tool-use-start"
-	KindToolResult      Kind = "chat:tool-result-complete"
-	KindStatus          Kind = "chat:status"
-	KindContextUsage    Kind = "chat:context-usage"
-	KindSystemInit      Kind = "chat:system-init"
-	KindBoundaryAsk     Kind = "chat:boundary-ask"
-	KindBoundaryExpired Kind = "chat:boundary-expired"
-	KindDecision        Kind = "chat:decision-request"
-	KindDecisionDone    Kind = "chat:decision-resolved"
-	KindQueueAdded      Kind = "queue:added"
-	KindQueueCancelled  Kind = "queue:cancelled"
-	KindSubagentStart   Kind = "chat:subagent-started"
-	KindSubagentDone    Kind = "chat:subagent-finished"
-	KindSessionTitle    Kind = "chat:session-title-changed"
-	KindLog             Kind = "chat:log"
-	// 1.9.6 steering（运行中纠偏队列）与后台进程生命周期：GUI 一直在用，
-	// TUI 之前完全不认识——用户会以为"消息丢了 / 后台任务没跑"。
-	KindSteeringAdded     Kind = "chat:steering-added"
-	KindSteeringCancelled Kind = "chat:steering-cancelled"
-	KindBgStarted         Kind = "chat:bg-started"
-	KindBgFinished        Kind = "chat:bg-finished"
-	KindMission           Kind = "chat:mission-changed"
-	KindArchiveChanged    Kind = "archive:changed"
-	// auto-run（自动循环攻击链）四事件：GUI 有观察卡，TUI 之前完全不认识。
-	KindAutoRunStarted   Kind = "auto-run:started"
-	KindAutoRunPhase     Kind = "auto-run:phase-changed"
-	KindAutoRunTurn      Kind = "auto-run:turn-completed"
-	KindAutoRunCompleted Kind = "auto-run:completed"
-)
-
 // Snapshot 是 wire 消息快照——/chat/stream 冷历史重放与 live 共用同一形状
 // （src/server/loop/wire-replay.ts 的 LoopWireMessage）。
 type Snapshot struct {
@@ -225,136 +185,11 @@ func (p *LineParser) flush() (Envelope, bool) {
 // 记数即可），永不返回错误——一条不认识的帧不值得掐断整条流。
 func Decode(env Envelope) Event {
 	ev := Event{Kind: Kind(env.Event), Raw: env.Data}
-	switch ev.Kind {
-	case KindInit:
-		ev.SessionState = strField(env.Data, "sessionState")
-		ev.SessionID = strField(env.Data, "sessionId")
-		ev.AgentDir = strField(env.Data, "agentDir")
-		// environment 是嵌套对象（resolveSessionEnvAnchor：{kind,id,name,type}），
-		// 顶层取值取不到，单独走一层。
-		ev.EnvID = nestedStrField(env.Data, "environment", "id")
-	case KindStatus:
-		ev.SessionState = strField(env.Data, "sessionState")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindSystemInit:
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindMessageChunk, KindMessageError:
-		// 裸字符串负载（string），不是对象——见 sse-adapter 注释"形状被客户端钉死"。
-		ev.Text = strValue(env.Data)
-	case KindMessageStopped:
-		// data 是 null / 空；没有负载。
-	case KindThinkingStart, KindThinkingDone:
-		ev.Index = intField(env.Data, "index")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindThinkingChunk:
-		ev.Index = intField(env.Data, "index")
-		ev.Delta = strField(env.Data, "delta")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindToolUseStart:
-		ev.ToolID = strField(env.Data, "id")
-		ev.ToolName = strField(env.Data, "name")
-		ev.ToolInput = rawField(env.Data, "input")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindToolResult:
-		ev.ToolUseID = strField(env.Data, "toolUseId")
-		ev.ToolOutput = strField(env.Data, "content")
-		ev.IsError = boolField(env.Data, "isError")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindMessageComplete:
-		ev.Model = strField(env.Data, "model")
-		ev.DurationMS = int64(intField(env.Data, "duration_ms"))
-		ev.ToolCount = intField(env.Data, "tool_count")
-		ev.InputTokens = intField(env.Data, "input_tokens")
-		ev.OutputTokens = intField(env.Data, "output_tokens")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindQueueAdded, KindQueueCancelled:
-		ev.QueueID = strField(env.Data, "queueId")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindSubagentStart, KindSubagentDone:
-		ev.TaskID = strField(env.Data, "taskId")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindDecision:
-		ev.RequestID = strField(env.Data, "decisionId")
-		ev.Question = strField(env.Data, "question")
-		ev.Options = strSliceField(env.Data, "options")
-		ev.RequestedBy = strField(env.Data, "requestedBy")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindDecisionDone:
-		ev.RequestID = strField(env.Data, "decisionId")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindBoundaryAsk:
-		ev.RequestID = strField(env.Data, "askId")
-		ev.BoundaryKind = strField(env.Data, "kind")
-		ev.Objects = strSliceField(env.Data, "objects")
-		ev.Options = strSliceField(env.Data, "options")
-		ev.ToolName = strField(env.Data, "toolName")
-		ev.ToolDescription = strField(env.Data, "toolDescription")
-		ev.RequestedBy = strField(env.Data, "requestedBy")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindBoundaryExpired:
-		ev.RequestID = strField(env.Data, "askId")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindSteeringAdded, KindSteeringCancelled:
-		ev.QueueID = strField(env.Data, "queueId")
-		ev.Text = strField(env.Data, "messageText")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindBgStarted:
-		ev.Tag = strField(env.Data, "tag")
-		ev.PID = intField(env.Data, "pid")
-		ev.Text = strField(env.Data, "commandPreview")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindBgFinished:
-		ev.Tag = strField(env.Data, "tag")
-		ev.Status = strField(env.Data, "status")
-		ev.ExitCode = intField(env.Data, "exitCode")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindAutoRunStarted:
-		ev.AutoRunID = strField(env.Data, "id")
-		ev.Name = strField(env.Data, "name")
-		ev.EnvKey = strField(env.Data, "envKey")
-		ev.Goal = strField(env.Data, "goal")
-		ev.CriteriaN = intField(env.Data, "criteriaCount")
-		ev.BudgetKind, ev.BudgetLimit, ev.BudgetSpent = budgetField(env.Data)
+	// 字段映射由 sse-events.json 的 payload schema 生成（decode_gen.go）。
+	applyEventPayload(&ev, env.Data)
+	// 少数非负载字段的派生默认值保留在解码器里。
+	if ev.Kind == KindAutoRunStarted {
 		ev.Status = "running"
-	case KindAutoRunPhase:
-		ev.AutoRunID = strField(env.Data, "id")
-		ev.Phase = strField(env.Data, "phase")
-		ev.PrevPhase = strField(env.Data, "previousPhase")
-	case KindAutoRunTurn:
-		ev.AutoRunID = strField(env.Data, "id")
-		ev.Turn = intField(env.Data, "turn")
-		ev.Phase = strField(env.Data, "phase")
-		ev.Status = strField(env.Data, "status")
-		ev.BudgetKind, ev.BudgetLimit, ev.BudgetSpent = budgetField(env.Data)
-	case KindAutoRunCompleted:
-		ev.AutoRunID = strField(env.Data, "id")
-		ev.Outcome = strField(env.Data, "outcome")
-		ev.Reason = strField(env.Data, "reason")
-	case KindSessionTitle:
-		ev.Title = strField(env.Data, "title")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindMission:
-		ev.Mission = strField(env.Data, "mission")
-		ev.Text = strField(env.Data, "label")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindContextUsage:
-		// 负载是归一化快照 src/shared/types/context-usage.ts::ContextUsage
-		// （contextTokens/contextWindow/usedPercent…），不是 computeContextUsage
-		// 的入参名。
-		ev.ContextUsed = intField(env.Data, "contextTokens")
-		ev.ContextWindow = intField(env.Data, "contextWindow")
-		ev.SessionID = strField(env.Data, "sessionId")
-	case KindMessageReplay:
-		var body struct {
-			Message    *Snapshot `json:"message"`
-			ReplayKind string    `json:"replayKind"`
-			SessionID  string    `json:"sessionId"`
-		}
-		if json.Unmarshal(env.Data, &body) == nil {
-			ev.Snapshot = body.Message
-			ev.ReplayKind = body.ReplayKind
-			ev.SessionID = body.SessionID
-		}
 	}
 	return ev
 }
@@ -380,15 +215,6 @@ func strField(data json.RawMessage, key string) string {
 		return ""
 	}
 	return strValue(f[key])
-}
-
-// nestedStrField 取 obj[key][sub] 的字符串值（嵌套对象里的字段）。
-func nestedStrField(data json.RawMessage, key, sub string) string {
-	inner := rawField(data, key)
-	if len(inner) == 0 {
-		return ""
-	}
-	return strField(inner, sub)
 }
 
 func strValue(raw json.RawMessage) string {
@@ -446,21 +272,4 @@ func rawField(data json.RawMessage, key string) json.RawMessage {
 		return nil
 	}
 	return f[key]
-}
-
-// budgetField 解 auto-run 的 budget 对象：{kind, limit, spent?}。
-func budgetField(data json.RawMessage) (kind string, limit, spent int64) {
-	raw := rawField(data, "budget")
-	if len(raw) == 0 {
-		return "", 0, 0
-	}
-	var b struct {
-		Kind  string  `json:"kind"`
-		Limit float64 `json:"limit"`
-		Spent float64 `json:"spent"`
-	}
-	if json.Unmarshal(raw, &b) != nil {
-		return "", 0, 0
-	}
-	return b.Kind, int64(b.Limit), int64(b.Spent)
 }

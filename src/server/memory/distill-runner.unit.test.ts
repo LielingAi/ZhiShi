@@ -83,7 +83,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { collectTrajectoryExcerpts } from './distill-runner';
-import type { ResearchEvent } from './store';
+import type { ResearchEvent } from 'zhishi-memory-core/store';
 
 function trajEvent(overrides: Partial<ResearchEvent>): ResearchEvent {
   return {

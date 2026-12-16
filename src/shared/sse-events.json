@@ -1,0 +1,559 @@
+{
+  "events": [
+    {
+      "name": "archive:changed",
+      "goConst": "KindArchiveChanged",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "fields": {
+          "sessionId": "string",
+          "entities": "any[]",
+          "corrections": "any[]",
+          "updatedAt": "string"
+        }
+      }
+    },
+    {
+      "name": "auto-run:completed",
+      "goConst": "KindAutoRunCompleted",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["id", "outcome"],
+        "fields": {
+          "id": { "type": "string", "go": "AutoRunID" },
+          "outcome": { "type": "string", "go": "Outcome" },
+          "reason": { "type": "string", "go": "Reason" }
+        }
+      }
+    },
+    {
+      "name": "auto-run:phase-changed",
+      "goConst": "KindAutoRunPhase",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["id", "phase", "previousPhase"],
+        "fields": {
+          "id": { "type": "string", "go": "AutoRunID" },
+          "phase": { "type": "string", "go": "Phase" },
+          "previousPhase": { "type": "string", "go": "PrevPhase" }
+        }
+      }
+    },
+    {
+      "name": "auto-run:started",
+      "goConst": "KindAutoRunStarted",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["id", "name", "envKey", "goal", "budget", "criteriaCount"],
+        "fields": {
+          "id": { "type": "string", "go": "AutoRunID" },
+          "name": { "type": "string", "go": "Name" },
+          "envKey": { "type": "string", "go": "EnvKey" },
+          "goal": { "type": "string", "go": "Goal" },
+          "budget": {
+            "type": "object",
+            "fields": {
+              "kind": { "type": "string", "go": "BudgetKind" },
+              "limit": { "type": "int64", "go": "BudgetLimit" },
+              "spent": { "type": "int64", "go": "BudgetSpent" }
+            }
+          },
+          "criteria": "any[]",
+          "criteriaCount": { "type": "int", "go": "CriteriaN" },
+          "loopSessionId": "string"
+        }
+      }
+    },
+    {
+      "name": "auto-run:turn-completed",
+      "goConst": "KindAutoRunTurn",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["id", "turn", "phase", "budget", "status"],
+        "fields": {
+          "id": { "type": "string", "go": "AutoRunID" },
+          "turn": { "type": "int", "go": "Turn" },
+          "phase": { "type": "string", "go": "Phase" },
+          "budget": {
+            "type": "object",
+            "fields": {
+              "kind": { "type": "string", "go": "BudgetKind" },
+              "limit": { "type": "int64", "go": "BudgetLimit" },
+              "spent": { "type": "int64", "go": "BudgetSpent" }
+            }
+          },
+          "status": { "type": "string", "go": "Status" }
+        }
+      }
+    },
+    {
+      "name": "chat:bg-finished",
+      "goConst": "KindBgFinished",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["tag", "status"],
+        "fields": {
+          "tag": { "type": "string", "go": "Tag" },
+          "status": { "type": "string", "go": "Status" },
+          "exitCode": { "type": "int", "go": "ExitCode" },
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:bg-started",
+      "goConst": "KindBgStarted",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["tag", "pid", "commandPreview"],
+        "fields": {
+          "tag": { "type": "string", "go": "Tag" },
+          "pid": { "type": "int", "go": "PID" },
+          "commandPreview": { "type": "string", "go": "Text" },
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:boundary-ask",
+      "goConst": "KindBoundaryAsk",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["askId", "kind", "objects"],
+        "fields": {
+          "askId": { "type": "string", "go": "RequestID" },
+          "kind": { "type": "string", "go": "BoundaryKind" },
+          "objects": { "type": "string[]", "go": "Objects" },
+          "toolName": { "type": "string", "go": "ToolName" },
+          "toolDescription": { "type": "string", "go": "ToolDescription" },
+          "options": { "type": "string[]", "go": "Options" },
+          "requestedBy": { "type": "string", "go": "RequestedBy" },
+          "respondedBy": "string",
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:boundary-expired",
+      "goConst": "KindBoundaryExpired",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["askId"],
+        "fields": {
+          "askId": { "type": "string", "go": "RequestID" },
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:context-usage",
+      "goConst": "KindContextUsage",
+      "priority": "coalescible",
+      "payload": {
+        "type": "object",
+        "required": ["contextTokens", "contextWindow", "usedPercent", "source", "windowSource"],
+        "fields": {
+          "contextTokens": { "type": "int", "go": "ContextUsed" },
+          "contextWindow": { "type": "int", "go": "ContextWindow" },
+          "usedPercent": "number",
+          "source": "string",
+          "windowSource": "string",
+          "model": "string",
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:decision-request",
+      "goConst": "KindDecision",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["decisionId", "question", "options", "expertHits"],
+        "fields": {
+          "decisionId": { "type": "string", "go": "RequestID" },
+          "question": { "type": "string", "go": "Question" },
+          "options": { "type": "string[]", "go": "Options" },
+          "expertHits": "string[]",
+          "expertRefs": "string[]",
+          "context": "string",
+          "requestedBy": { "type": "string", "go": "RequestedBy" },
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:decision-resolved",
+      "goConst": "KindDecisionDone",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["decisionId", "choice", "expertRefs"],
+        "fields": {
+          "decisionId": { "type": "string", "go": "RequestID" },
+          "choice": "string",
+          "note": "string",
+          "expertRefs": "string[]",
+          "respondedBy": "string",
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:init",
+      "goConst": "KindInit",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["agentDir", "sessionId", "sessionState", "hasInitialPrompt", "loopEngine"],
+        "fields": {
+          "agentDir": { "type": "string", "go": "AgentDir" },
+          "sessionId": { "type": "string", "go": "SessionID" },
+          "sessionState": { "type": "string", "go": "SessionState" },
+          "hasInitialPrompt": "bool",
+          "loopEngine": "string",
+          "environment": {
+            "type": "object",
+            "nullable": true,
+            "fields": {
+              "kind": "string",
+              "id": { "type": "string", "go": "EnvID" },
+              "name": "string",
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "chat:log",
+      "goConst": "KindLog",
+      "priority": "droppable",
+      "payload": "any"
+    },
+    {
+      "name": "chat:message-chunk",
+      "goConst": "KindMessageChunk",
+      "priority": "coalescible",
+      "payload": { "type": "string", "go": "Text" }
+    },
+    {
+      "name": "chat:message-complete",
+      "goConst": "KindMessageComplete",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["input_tokens", "output_tokens", "tool_count", "duration_ms"],
+        "fields": {
+          "model": { "type": "string", "go": "Model" },
+          "input_tokens": { "type": "int", "go": "InputTokens" },
+          "output_tokens": { "type": "int", "go": "OutputTokens" },
+          "cache_read_tokens": "int",
+          "cache_creation_tokens": "int",
+          "tool_count": { "type": "int", "go": "ToolCount" },
+          "duration_ms": { "type": "int64", "go": "DurationMS" },
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:message-error",
+      "goConst": "KindMessageError",
+      "priority": "critical",
+      "payload": { "type": "string", "go": "Text" }
+    },
+    {
+      "name": "chat:message-replay",
+      "goConst": "KindMessageReplay",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["message"],
+        "fields": {
+          "message": {
+            "type": "object",
+            "go": "Snapshot",
+            "goStruct": "Snapshot",
+            "pointer": true,
+            "fields": {
+              "id": "string",
+              "role": "string",
+              "content": "string",
+              "timestamp": "string",
+              "name": "string",
+              "ok": "bool",
+              "kind": "string",
+              "choice": "string",
+              "decisionId": "string",
+              "note": "string",
+              "expertRefs": "string[]",
+              "attachments": "any[]"
+            }
+          },
+          "replayKind": { "type": "string", "go": "ReplayKind" },
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:message-stopped",
+      "goConst": "KindMessageStopped",
+      "priority": "critical",
+      "payload": "null"
+    },
+    {
+      "name": "chat:mission-changed",
+      "goConst": "KindMission",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["label"],
+        "fields": {
+          "mission": { "type": "string", "go": "Mission", "nullable": true },
+          "label": { "type": "string", "go": "Text" },
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:session-title-changed",
+      "goConst": "KindSessionTitle",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["sessionId", "title"],
+        "fields": {
+          "sessionId": { "type": "string", "go": "SessionID" },
+          "title": { "type": "string", "go": "Title" },
+          "titleSource": "string"
+        }
+      }
+    },
+    {
+      "name": "chat:status",
+      "goConst": "KindStatus",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["sessionState", "sessionId"],
+        "fields": {
+          "sessionState": { "type": "string", "go": "SessionState" },
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:steering-added",
+      "goConst": "KindSteeringAdded",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["queueId", "messageText", "sessionId"],
+        "fields": {
+          "queueId": { "type": "string", "go": "QueueID" },
+          "messageText": { "type": "string", "go": "Text" },
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:steering-cancelled",
+      "goConst": "KindSteeringCancelled",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["queueId", "sessionId"],
+        "fields": {
+          "queueId": { "type": "string", "go": "QueueID" },
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:subagent-finished",
+      "goConst": "KindSubagentDone",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["taskId", "description", "summary", "status"],
+        "fields": {
+          "taskId": { "type": "string", "go": "TaskID" },
+          "description": "string",
+          "summary": "string",
+          "status": "string",
+          "error": "string",
+          "loopSessionId": "string",
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:subagent-started",
+      "goConst": "KindSubagentStart",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["taskId", "description"],
+        "fields": {
+          "taskId": { "type": "string", "go": "TaskID" },
+          "description": "string",
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:subagent-tool-result-complete",
+      "goConst": "KindSubagentToolResultComplete",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["subagentId", "toolUseId", "content", "isError"],
+        "fields": {
+          "subagentId": "string",
+          "toolUseId": "string",
+          "content": "string",
+          "isError": "bool",
+          "sessionId": "string"
+        }
+      }
+    },
+    {
+      "name": "chat:subagent-tool-use",
+      "goConst": "KindSubagentToolUse",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["subagentId", "id", "name", "input"],
+        "fields": {
+          "subagentId": "string",
+          "id": "string",
+          "name": "string",
+          "input": "raw",
+          "sessionId": "string"
+        }
+      }
+    },
+    {
+      "name": "chat:system-init",
+      "goConst": "KindSystemInit",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "fields": {
+          "info": "any",
+          "sessionId": { "type": "string", "go": "SessionID" },
+          "runtime": "string",
+          "engine": "string"
+        }
+      }
+    },
+    {
+      "name": "chat:thinking-chunk",
+      "goConst": "KindThinkingChunk",
+      "priority": "coalescible",
+      "payload": {
+        "type": "object",
+        "required": ["index", "delta"],
+        "fields": {
+          "index": { "type": "int", "go": "Index" },
+          "delta": { "type": "string", "go": "Delta" },
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:thinking-complete",
+      "goConst": "KindThinkingDone",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["index"],
+        "fields": {
+          "index": { "type": "int", "go": "Index" },
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:thinking-start",
+      "goConst": "KindThinkingStart",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["index"],
+        "fields": {
+          "index": { "type": "int", "go": "Index" },
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:tool-result-complete",
+      "goConst": "KindToolResult",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["toolUseId", "content", "isError"],
+        "fields": {
+          "toolUseId": { "type": "string", "go": "ToolUseID" },
+          "content": { "type": "string", "go": "ToolOutput" },
+          "isError": { "type": "bool", "go": "IsError" },
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "chat:tool-use-start",
+      "goConst": "KindToolUseStart",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["id", "name", "input"],
+        "fields": {
+          "id": { "type": "string", "go": "ToolID" },
+          "name": { "type": "string", "go": "ToolName" },
+          "input": { "type": "raw", "go": "ToolInput" },
+          "streamIndex": "int",
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "queue:added",
+      "goConst": "KindQueueAdded",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["queueId", "messageText", "isInFlight", "sessionId"],
+        "fields": {
+          "queueId": { "type": "string", "go": "QueueID" },
+          "messageText": "string",
+          "isInFlight": "bool",
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    },
+    {
+      "name": "queue:cancelled",
+      "goConst": "KindQueueCancelled",
+      "priority": "critical",
+      "payload": {
+        "type": "object",
+        "required": ["queueId", "sessionId"],
+        "fields": {
+          "queueId": { "type": "string", "go": "QueueID" },
+          "sessionId": { "type": "string", "go": "SessionID" }
+        }
+      }
+    }
+  ]
+}

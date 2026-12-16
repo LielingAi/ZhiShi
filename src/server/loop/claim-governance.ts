@@ -40,7 +40,7 @@ import {
 import {
   recordResearchEvent,
   listResearchEvents,
-} from '../memory/store';
+} from 'zhishi-memory-core/store';
 import { isResearchBugClass, isResearchOutcome, isResearchTaskKind } from '../../shared/research-kinds';
 // 1.8.7 P2 署名：claims/research 事件的归属 = 本线起跑人（无登记回落当前 actor）。
 import { originatorForSession } from '../auth/actor';

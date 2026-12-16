@@ -8,7 +8,7 @@
  *   ① 后端 broadcast('<event>', …) 字面量全集（含 broadcastFn / client.send
  *     与 mapLoopEventToSse 的 SseOut 字面量——chat-engine 的
  *     broadcast(sse.event, …) 变量名路径）
- *        ⊆ src/server/sse.ts 的 SSE_EVENT_PRIORITIES
+ *        ⊆ src/server/sse/priority.ts 的 SSE_EVENT_PRIORITIES
  *   ② SSE_EVENT_PRIORITIES ⊆ ①（双向对账：注册表不允许零产生点的
  *      死条目——1.3.10 A2 清掉 SDK/交互体系残留孤儿事件）
  *
@@ -24,7 +24,9 @@ import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
-const SSE_TS = join(SERVER_DIR, 'sse.ts');
+/** W4：优先级表已移到 sse/priority.ts，对账直接解析该文件。 */
+/** W6：优先级表与事件名集合已单一源化到 src/shared/sse-events.json。 */
+const SSE_EVENTS_MANIFEST = join(SERVER_DIR, '..', 'shared', 'sse-events.json');
 // 最小拆：sse-adapter 已迁 packages/zhishi-loop-core（SseOut 字面量仍是
 // chat-engine broadcast(sse.event) 变量的产生点，对账必须继续覆盖它）。
 const SSE_ADAPTER_TS = join(SERVER_DIR, '..', '..', 'packages', 'zhishi-loop-core', 'src', 'sse-adapter.ts');
@@ -63,10 +65,13 @@ function backendEmittedEvents(): Set<string> {
 
 /** Events registered in the sidecar priority table. */
 function priorityTable(): Set<string> {
-  const text = readFileSync(SSE_TS, 'utf-8');
+  const manifest = JSON.parse(readFileSync(SSE_EVENTS_MANIFEST, 'utf-8')) as {
+    events: Array<{ name: string; priority?: string }>;
+  };
   const events = new Set<string>();
-  for (const m of text.matchAll(/^\s*'([a-z][a-z0-9:-]+)':\s*'(?:critical|coalescible|droppable)'/gm)) {
-    events.add(m[1]);
+  for (const e of manifest.events) {
+    if (!e.priority) throw new Error(`sse-events.json: ${e.name} missing priority`);
+    events.add(e.name);
   }
   return events;
 }

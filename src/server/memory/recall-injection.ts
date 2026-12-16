@@ -22,9 +22,9 @@ import {
   latestKeyedDistilledEntry,
   listActive,
   logRecallEvents,
-} from './store';
-import { RESEARCH_DISTILL_SECTIONS, type ResearchDistilledMemory } from './distill-research';
-import type { DistilledMemory } from './distill';
+} from 'zhishi-memory-core/store';
+import { RESEARCH_DISTILL_SECTIONS, type ResearchDistilledMemory } from 'zhishi-memory-core/distill-research';
+import type { DistilledMemory } from 'zhishi-memory-core/distill';
 
 /** 同一记忆两次记账的最小间隔。 */
 export const INJECTION_RECALL_COOLDOWN_MS = 30 * 60_000;

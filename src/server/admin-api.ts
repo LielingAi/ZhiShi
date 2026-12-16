@@ -137,7 +137,8 @@ import { setAgents } from './agent-session';
 import { controlLineGate, getPiAgentState, getEnvSessionBinding, getPiLineMission, setPiLineMission, switchEnvSession, resolveControlLine, resolveSessionEnv, resolveSessionEnvKey } from './loop/chat-engine';
 import { isMissionKind, MISSION_KINDS } from '../shared/mission';
 import { loadArchive } from './loop/archive';
-import { envKeyForSelection, getEnvSessionLine, loadEnvSessionsMap, removeEnvSessionsForEnvId, renameEnvSessionEnvId } from './environment/env-sessions';
+import { envKeyForSelection, getEnvSessionLine, loadEnvSessionsMap } from './environment/env-sessions';
+import { removeLineMappingsForEnv, renameLineMappingsEnvId } from './line/line-registry';
 import { planMergeEntries } from './environment/env-merge';
 import { selectPruneCandidates } from './environment/env-prune';
 import { canReadLine, canWriteLine } from './auth/line-access';
@@ -152,8 +153,8 @@ import { getZhiShiDataDir } from './utils/app-dirs';
 import { join } from 'path';
 import { buildReadMeContent } from './tools/generative-ui-tool';
 import { WIDGET_TRIGGER_GUIDANCE } from './system-prompt-cli-tools';
-import { parseActiveReminders, parseReminderMeta, readDistilled } from './memory/distill';
-import { findByContent, getResearchEventById, isResearchTaskKind, listActive, listResearchEvents, logRecallEvents, MEMORY_KINDS, recordResearchEvent, RESEARCH_TASK_KINDS, searchEntries, touchEntry, type MemoryKind, type ResearchBugClass, type ResearchOutcome, type ResearchTaskKind } from './memory/store';
+import { parseActiveReminders, parseReminderMeta, readDistilled } from 'zhishi-memory-core/distill';
+import { findByContent, getResearchEventById, isResearchTaskKind, listActive, listResearchEvents, logRecallEvents, MEMORY_KINDS, recordResearchEvent, RESEARCH_TASK_KINDS, searchEntries, touchEntry, type MemoryKind, type ResearchBugClass, type ResearchOutcome, type ResearchTaskKind } from 'zhishi-memory-core/store';
 // 1.2.1 专家知识层：expert.db（sidecar 进程内直连,不经网络）。
 import {
   deleteDraft,
@@ -186,7 +187,7 @@ import {
   resetTrustLedger,
   resolveTrustSuggestion,
   type TrustTransitionInput,
-} from './memory/trust';
+} from 'zhishi-memory-core/trust';
 import { spawn as spawnSubprocess } from './utils/subprocess';
 // 1.8.7 P2 身份贯穿：请求 actor（research/trust/expert 署名与 boundary ask 归属）。
 import { currentActor } from './auth/actor';
@@ -225,15 +226,12 @@ import {
 import {
   dockerContainerRunning,
   isDockerMissingContainerError,
-  envDown,
   envImages,
-  envPs,
   envPsAll,
   envRebuild,
   envRemoveImage,
   envReset,
   envRmContainer,
-  envUp,
   imageTagFor,
   type DiscoveredDocker,
   type DiscoveredDockerImage,
@@ -242,9 +240,7 @@ import {
 } from './environment/docker-lifecycle';
 import {
   normalizeVmxPath,
-  vmEnvDown,
   vmEnvPs,
-  vmEnvUp,
   type VmInstance,
 } from './environment/vm-lifecycle';
 import {
@@ -252,20 +248,14 @@ import {
   snapshotVm,
 } from './environment/vm-snapshot';
 import {
-  hypervEnvDown,
-  hypervEnvPs,
   hypervEnvPsAll,
   hypervEnvRm,
-  hypervEnvUp,
   hypervVmExists,
   type HypervInstance,
 } from './environment/hyperv-lifecycle';
 import {
-  vboxEnvDown,
-  vboxEnvPs,
   vboxEnvPsAll,
   vboxEnvRm,
-  vboxEnvUp,
   vboxVmExists,
   type VboxInstance,
 } from './environment/vbox-lifecycle';
@@ -273,12 +263,20 @@ import {
   resolveVmDriver,
   routeVmTarget,
 } from './environment/vm-dispatch';
+import { vmDriverFor, type VmDriverInstance } from './environment/vm-drivers';
+import {
+  defaultEnvironmentPsSources,
+  type EnvironmentPsSources,
+  environmentDriverFor,
+  environmentExecDriverFor,
+  __setDockerDownForTests,
+  __setEnvExecForTests as setDirectEnvExecForTests,
+} from './environment/driver';
 import {
   vmTemplateAdopt,
 } from './environment/vm-adopt';
 import {
   resolveVmxForEntry,
-  vmGuestExec,
   vmPushToGuest,
 } from './environment/vm-guest-exec';
 import {
@@ -298,9 +296,8 @@ import {
   HOST_SELECTION,
 } from './environment/selection';
 // ---------------------------------------------------------------------------
-// 任务路由已全部本地化（S2 读 → S3 写 → S6 run/rerun）：admin-api 不再向 Rust
-// Management API 转发任何任务请求。剩下仍走 loopback 的地方（会话/引擎）用
-// ./utils/management-api 的 leaf 助手，不经本文件。
+// 任务路由已全部本地化（S2 读 → S3 写 → S6 run/rerun）。W3 后 Rust Management
+// API 已删除，Node sidecar 是唯一任务实现；本文件不再有 Rust task 转发。
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -2591,13 +2588,10 @@ export async function handleEnvironmentUp(payload: {
     const passwordRef = typeof payload.passwordRef === 'string' && payload.passwordRef.trim()
       ? payload.passwordRef.trim()
       : template?.passwordRef;
-    const result = driver === 'hyperv'
-      ? await hypervEnvUp(recipe, workspace, { vmBase })
-      : driver === 'vbox'
-        ? await vboxEnvUp(recipe, workspace, { vmBase })
-        : await vmEnvUp(recipe, workspace, { vmBase });
-    if (!result.ok) return { success: false, error: result.error };
-    const instance = result.instance;
+    const result = await environmentDriverFor(driver).up(recipe, workspace, {
+      vmBase,
+      onStarted: async (raw) => {
+    const instance = raw as VmDriverInstance;
     // 1.3.7「实例即环境」：三驱动统一 id = 实例名（vmware = vmx 文件 stem，
     // hyperv/vbox = 派生实例名）。vmx 退化为纯定位辅助（down/rm/ps/快照/
     // 回滚 的解析锚），不再决定 id 语义。vmware 无论是否拿到 address 都
@@ -2650,19 +2644,27 @@ export async function handleEnvironmentUp(payload: {
         console.warn(`[environment/up] VM 已启动但 env 条目回写失败：${err instanceof Error ? err.message : String(err)}`);
       }
     }
+      },
+    });
+    if (!result.ok) return { success: false, error: result.error };
+    const instance = result.instance as VmDriverInstance;
     return { success: true, data: { instance, ...upOccupancyWarning(instance.name) } };
   }
-  const result = await envUp(recipe, workspace, {
+  const result = await environmentDriverFor('docker').up(recipe, workspace, {
     logDir: join(getZhiShiDataDir(), 'logs', 'environments'),
     ...(payload.fresh === true ? { fresh: true } : {}),
+    onStarted: async (raw) => {
+      const instance = raw as EnvInstance;
+      try {
+        await writebackDockerEnvEntry(recipe, instance);
+      } catch (err) {
+        console.warn(`[environment/up] docker 已启动但 env 条目回写失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
   });
   if (!result.ok) return { success: false, error: result.error };
-  try {
-    await writebackDockerEnvEntry(recipe, result.instance);
-  } catch (err) {
-    console.warn(`[environment/up] docker 已启动但 env 条目回写失败：${err instanceof Error ? err.message : String(err)}`);
-  }
-  return { success: true, data: { instance: result.instance, ...upOccupancyWarning(result.instance.name) } };
+  const instance = result.instance as EnvInstance;
+  return { success: true, data: { instance, ...upOccupancyWarning(instance.name) } };
 }
 /**
  * docker 配方的注册表回写（1.5.10 从 environment/up 抽出，up/rebuild/reset
@@ -3223,22 +3225,8 @@ export async function handleEnvironmentDown(payload: {
     hypervVm: vmwareHit ? false : await hypervVmExists(id),
     vboxVm: vmwareHit ? false : await vboxVmExists(id),
   });
-  if (target === 'vmware') {
-    const vmResult = await vmEnvDown(vmwareVmx!);
-    if (!vmResult.ok) return { success: false, error: vmResult.error };
-    return { success: true, data: downData(vmResult.stopped) };
-  }
-  if (target === 'hyperv') {
-    const hypervResult = await hypervEnvDown(id);
-    if (!hypervResult.ok) return { success: false, error: hypervResult.error };
-    return { success: true, data: downData(hypervResult.stopped) };
-  }
-  if (target === 'vbox') {
-    const vboxResult = await vboxEnvDown(id);
-    if (!vboxResult.ok) return { success: false, error: vboxResult.error };
-    return { success: true, data: downData(vboxResult.stopped) };
-  }
-  const result = await envDownImpl(id);
+  const driver = environmentDriverFor(target);
+  const result = await driver.down(target === 'vmware' ? { id, vmx: vmwareVmx! } : { id });
   if (!result.ok) return { success: false, error: result.error };
   // 1.5.10：docker down = 暂停（容器保留现场）。响应键沿用 removed（与 VM
   // 分支同形状，GUI 只刷新侧栏），语义以本注释为准。
@@ -3246,9 +3234,8 @@ export async function handleEnvironmentDown(payload: {
 }
 /** docker down 通道的测试注入点（1.8.7 P5；生产 = envDown 真实 docker
  *  stop——照 __setPsSourcesForTests 惯例，绝不真连引擎）。 */
-let envDownImpl = envDown;
-export function __setEnvDownForTests(fn: typeof envDown | null): void {
-  envDownImpl = fn ?? envDown;
+export function __setEnvDownForTests(fn: Parameters<typeof __setDockerDownForTests>[0]): void {
+  __setDockerDownForTests(fn);
 }
 /** W1 — snapshot/rollback 的条目解析:登记 vm 环境 + vmx 定位(1.3.7 起
  * 统一走 resolveVmxForEntry:条目 vmx 字段优先,缺省回落 vmName→vmTemplates
@@ -3943,7 +3930,7 @@ export async function handleEnvironmentRm(payload: {
   // （所有 workspace 的 env:<id> 行）；失败只告警，不影响 rm 结果。
   const cleanEnvSessionLines = async (): Promise<void> => {
     try {
-      await removeEnvSessionsForEnvId(id);
+      await removeLineMappingsForEnv(id);
     } catch (err) {
       console.warn('[env-rm] 清 env-sessions 映射残留失败:', err);
     }
@@ -4033,13 +4020,13 @@ export async function handleEnvironmentRm(payload: {
     return { success: true, data: { removed: id } };
   }
   if (await hypervVmExists(id)) {
-    const hypervResult = await hypervEnvRm(id);
+    const hypervResult = await vmDriverFor('hyperv').rm!(id);
     if (!hypervResult.ok) return { success: false, error: hypervResult.error };
     await cleanEnvSessionLines();
     return { success: true, data: { removed: hypervResult.removed } };
   }
   if (await vboxVmExists(id)) {
-    const vboxResult = await vboxEnvRm(id);
+    const vboxResult = await vmDriverFor('vbox').rm!(id);
     if (!vboxResult.ok) return { success: false, error: vboxResult.error };
     await cleanEnvSessionLines();
     return { success: true, data: { removed: vboxResult.removed } };
@@ -4067,7 +4054,7 @@ export async function handleEnvironmentMerge(payload: {
   const plan = planMergeEntries(listEnvironments(loadConfig()), keepId, dropId, LOCAL_ENV_ID);
   if (!plan.ok) return { success: false, error: plan.error };
   // 映射迁移：drop 的线映射改挂 keep（既有 keep 映射优先，drop 行丢弃）。
-  await renameEnvSessionEnvId(dropId, keepId);
+  await renameLineMappingsEnvId(dropId, keepId);
   try {
     await atomicModifyConfig((config) => {
       const removed = removeEnvironmentEntry(listEnvironments(config), dropId);
@@ -4285,29 +4272,22 @@ export async function handleEnvironmentExec(payload: {
     : undefined;
   const occToken = claimEnvIfFree(entry.id, { by: execActor.name });
   try {
-    // 分派（1.8.6）：docker / ssh 直达走 execInEnvironment（loop/env-exec 的
-    // 统一执行通道——docker exec / ssh 一站到位）；仅断网隔离 VM 的
-    // guest 通道需要 vmGuestExec 编排（guestPassword 瞬传只对它有意义）。
-    if (entry.kind !== 'vm') {
-      const r = await envExecImpl(entry, command, { timeoutMs: 600_000 });
-      if (!r.ok) return { success: false, error: r.error };
-      return { success: true, data: { stdout: r.stdout, exitCode: r.exitCode, ...(occWarning ? { warning: occWarning } : {}) } };
-    }
-    const result = await vmGuestExec(entry, command, {
-      guestUser: typeof payload.guestUser === 'string' && payload.guestUser.trim() ? payload.guestUser.trim() : undefined,
-      guestPassword: typeof payload.guestPassword === 'string' && payload.guestPassword ? payload.guestPassword : undefined,
-    }, { templates: loadConfig().vmTemplates });
-    if (!result.ok) return { success: false, error: result.error };
-    return { success: true, data: { stdout: result.stdout, exitCode: result.exitCode, ...(occWarning ? { warning: occWarning } : {}) } };
+    // 分派（W5）：执行通道统一由 EnvironmentDriver 决定——kind=vm 走 guest-exec
+    // 编排，docker/ssh/local 走 execInEnvironment。
+    const execInput: { guestUser?: string; guestPassword?: string } = {};
+    if (typeof payload.guestUser === 'string' && payload.guestUser.trim()) execInput.guestUser = payload.guestUser.trim();
+    if (typeof payload.guestPassword === 'string' && payload.guestPassword) execInput.guestPassword = payload.guestPassword;
+    const r = await environmentExecDriverFor(entry).exec(entry, command, execInput);
+    if (!r.ok) return { success: false, error: r.error };
+    return { success: true, data: { stdout: r.stdout, exitCode: r.exitCode, ...(occWarning ? { warning: occWarning } : {}) } };
   } finally {
     if (occToken) releaseEnv(entry.id, occToken);
   }
 }
-/** exec 直达通道的测试注入点（1.8.7 P5；生产 = execInEnvironment 真实
- *  docker exec/ssh——照 __setPsSourcesForTests 惯例，绝不真连环境）。 */
-let envExecImpl = execInEnvironment;
-export function __setEnvExecForTests(fn: typeof execInEnvironment | null): void {
-  envExecImpl = fn ?? execInEnvironment;
+/** exec 直达通道的测试注入点（1.8.7 P5；转发到 environment/driver，生产 =
+ *  execInEnvironment 真实 docker exec/ssh——绝不真连环境）。 */
+export function __setEnvExecForTests(fn: Parameters<typeof setDirectEnvExecForTests>[0]): void {
+  setDirectEnvExecForTests(fn);
 }
 /** `environment/ps` — 运行中实例合集（P2 B3 四源 + D22）：docker 容器
  * （zhishi.env label）+ vmware 环境（vmrun list ∩ 登记条目 vmx）+
@@ -4317,18 +4297,8 @@ export function __setEnvExecForTests(fn: typeof execInEnvironment | null): void 
  * 孤儿短 id 行。 */
 /** environment/ps 的四源实例采集（生产 = 各 lifecycle 实查）。
  *  模块级可替换——admin 接线测试注入假源，绝不真连 docker/vmrun/hyperv/vbox。 */
-export interface PsSources {
-  dockerPs: () => Promise<EnvResult<{ instances: EnvInstance[] }>>;
-  vmPs: () => Promise<EnvResult<{ vmxes: string[] }>>;
-  hypervPs: () => Promise<EnvResult<{ instances: HypervInstance[] }>>;
-  vboxPs: () => Promise<EnvResult<{ instances: VboxInstance[] }>>;
-}
-const defaultPsSources: PsSources = {
-  dockerPs: () => envPs(),
-  vmPs: () => vmEnvPs(),
-  hypervPs: () => hypervEnvPs(),
-  vboxPs: () => vboxEnvPs(),
-};
+export type PsSources = EnvironmentPsSources;
+const defaultPsSources: PsSources = defaultEnvironmentPsSources();
 let psSourcesImpl: PsSources = defaultPsSources;
 /** 测试注入 ps 四源（传 null 复位为生产源；Partial 可只换单侧）。 */
 export function __setPsSourcesForTests(sources: Partial<PsSources> | null): void {

@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { handleExpertAdd, handleExpertShow } from '../admin-api';
 import { resetExpertStoreForTest } from '../expert/store';
-import { recordResearchEvent, resetMemoryStoreForTest } from '../memory/store';
+import { recordResearchEvent, resetMemoryStoreForTest } from 'zhishi-memory-core/store';
 
 let dir: string;
 const deps = () => ({ baseDir: dir, memoryBaseDir: dir });

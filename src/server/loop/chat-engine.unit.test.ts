@@ -179,8 +179,8 @@ vi.mock('../system-prompt-security', async (importOriginal) => {
 });
 
 const distilledMock = vi.fn(() => undefined as unknown);
-vi.mock('../memory/distill', async (importOriginal) => {
-  const orig = await importOriginal<typeof import('../memory/distill')>();
+vi.mock('zhishi-memory-core/distill', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('zhishi-memory-core/distill')>();
   return { ...orig, loadDistilledMemoryForPrompt: () => distilledMock() };
 });
 

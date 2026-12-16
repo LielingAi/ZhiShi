@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import type { EnvironmentEnginesReport } from './environment/engines';
 import type { EnvironmentRecipe } from './environment/recipes';
 import type { EnvironmentEntry } from './environment/registry';
-import type { ResearchDistilledMemory } from './memory/distill-research';
+import type { ResearchDistilledMemory } from 'zhishi-memory-core/distill-research';
 
 import { buildSystemPromptAppend } from './system-prompt';
 import { RESEARCH_TASK_KINDS } from '../shared/research-kinds';

@@ -32,7 +32,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { getZhiShiDataDir } from '../utils/app-dirs';
 import { withFileLock, writeFileAtomic } from '../utils/file-lock';
 import { isResearchOutcome } from '../../shared/research-kinds';
-import type { ResearchEvent } from '../memory/store';
+import type { ResearchEvent } from 'zhishi-memory-core/store';
 import { estimateMessageTokens, segmentContext, type ResearchPhase } from 'zhishi-loop-core/context-manager';
 import { takeCompletionDeclaration, clearCompletionDeclarations, precheckCompletionDeclaration } from './declare-completion';
 import type { PiSendInput } from './chat-engine';
@@ -45,7 +45,7 @@ import { appendLoopMessages, loadLoopSession, newLoopSessionId } from 'zhishi-lo
 import { loadTaskState, recordTaskNegativeEvidence, renderDeadEndNudge, setTaskVerificationState, upsertTaskState, type TaskVerificationState } from './task-state';
 import { createEnvExecTool } from './tools';
 import { loadArchive } from './archive';
-import { getResearchEventById, listResearchEvents } from '../memory/store';
+import { getResearchEventById, listResearchEvents } from 'zhishi-memory-core/store';
 import { findEnvironmentEntry, listEnvironmentsWithBuiltin } from '../environment/registry';
 import { envKeyForSelection } from '../environment/env-sessions';
 import { loadConfig } from '../utils/admin-config';

@@ -18,7 +18,8 @@ import {
   updateSessionMetadata,
 } from '../SessionStore';
 
-import { findEnvKeyForLoopSession, loadEnvSessionsMap } from '../environment/env-sessions';
+import { loadEnvSessionsMap } from '../environment/env-sessions';
+import { envKeyForLine } from '../line/line-registry';
 
 import { resolveLastRealUserMessagePreview, shrinkSessionMessagesForClient } from '../utils/session-message-preview';
 
@@ -176,7 +177,7 @@ export async function handleListSessions(url: URL, jsonResponse: JsonResponseFn)
 
             .map((s) => (s.loopSessionId
 
-              ? { ...s, envKey: findEnvKeyForLoopSession(envMap, s.agentDir, s.loopSessionId) ?? undefined }
+              ? { ...s, envKey: envKeyForLine(s.agentDir, s.loopSessionId, { envSessions: envMap }) ?? undefined }
 
               : s))
 

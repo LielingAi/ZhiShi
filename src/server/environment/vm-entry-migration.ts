@@ -29,7 +29,7 @@ import { getZhiShiDataDir } from '../utils/app-dirs';
 import { ensureDirSync } from '../utils/fs-utils';
 import { withFileLock } from '../utils/file-lock';
 import { listEnvironments } from './registry';
-import { renameEnvSessionEnvId } from './env-sessions';
+import { renameLineMappingsEnvId } from '../line/line-registry';
 import { renameSelectionEnvId } from './selection';
 import { vmNameFromVmx } from './vm-lifecycle';
 
@@ -220,7 +220,7 @@ export async function runLegacyVmEntryMigration(
   const configPath = options.configPath ?? defaultConfigPath();
   const pendingPath = options.pendingPath ?? defaultPendingPath();
   const renameSessionImpl = options.renameSession
-    ?? ((oldId: string, newId: string) => renameEnvSessionEnvId(oldId, newId, options.envSessionsPath));
+    ?? ((oldId: string, newId: string) => renameLineMappingsEnvId(oldId, newId, options.envSessionsPath));
   const renameSelectionImpl = options.renameSelection
     ?? ((oldId: string, newId: string) => renameSelectionEnvId(oldId, newId, options.envSelectionPath));
   const empty: VmEntryMigrationResult = { migrated: [], skipped: [] };

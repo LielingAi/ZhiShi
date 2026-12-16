@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { resetMemoryStoreForTest } from '../memory/store';
+import { resetMemoryStoreForTest } from 'zhishi-memory-core/store';
 import {
   loadTaskState,
   recordTaskNegativeEvidence,

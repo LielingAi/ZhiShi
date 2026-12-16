@@ -54,7 +54,7 @@ describe('resolveWorkspaceConfig permissionMode (#295)', () => {
     });
     writeProjects([]);
 
-    const { resolveWorkspaceConfig } = await import('../utils/admin-config');
+    const { resolveWorkspaceConfig } = await import('../utils/workspace-config');
     const resolved = resolveWorkspaceConfig(workspacePath, null);
 
     expect(resolved.permissionMode).toBe('custom');
@@ -79,7 +79,7 @@ describe('resolveWorkspaceConfig permissionMode (#295)', () => {
       permissionMode: 'auto',
     }]);
 
-    const { resolveWorkspaceConfig } = await import('../utils/admin-config');
+    const { resolveWorkspaceConfig } = await import('../utils/workspace-config');
     expect(resolveWorkspaceConfig(workspacePath, { permissionMode: 'fullAgency' } as SessionMetadata).permissionMode).toBe('fullAgency');
 
     writeConfig({
@@ -116,7 +116,7 @@ describe('resolveWorkspaceConfig permissionMode (#295)', () => {
       permissionMode: 'full-auto',
     }]);
 
-    const { resolveWorkspaceConfig } = await import('../utils/admin-config');
+    const { resolveWorkspaceConfig } = await import('../utils/workspace-config');
     const resolved = resolveWorkspaceConfig(workspacePath, null);
 
     expect(resolved.permissionMode).toBe('auto');

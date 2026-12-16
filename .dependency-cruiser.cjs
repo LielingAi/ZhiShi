@@ -105,6 +105,69 @@ module.exports = {
         'src/shared is consumed by BOTH cli and sidecar — it must stay free of process-specific imports. A sidecar-only or cli-only dep would either crash on the other side at bundle time or sneak the wrong runtime code into the wrong bundle (e.g. fs in a pure module). If you need to share something process-specific, put it in src/server/shared or src/cli/shared instead.',
       from: { path: '^src/shared/' },
       to: { path: '^src/(server|cli)/' }
+    },
+    {
+      // W4/W5 之后的方向边界：身份领域（line/*）是 chat-engine 的下层——
+      // 反向 import 会形成 chat-engine ↔ line 循环，恢复"身份读写散落回引擎"
+      // 的老问题。取引擎能力应经参数/回调传入，不直连 chat-engine。
+      name: 'line-domain-no-chat-engine',
+      severity: 'error',
+      comment:
+        'src/server/line/* is consumed by chat-engine / engine-registry / routes / admin-api. It MUST NOT import chat-engine (would create a cycle and re-couple identity resolution back into the engine hub). Pass engine data in as arguments/callbacks; keep line/* depending only on environment/* + loop/line-ownership + shared.',
+      from: { path: '^src/server/line/' },
+      to: { path: '^src/server/loop/chat-engine\\.ts$' }
+    },
+    {
+      // W4：EngineRegistry 只通过注入的 createEngine 工厂拿到引擎——若直接
+      // import chat-engine 就会和 chat-engine 形成运行时环（chat-engine 构造
+      // registry 时才注入工厂）。新增引擎能力应加进 TurnHost/EngineHandle 接口。
+      name: 'engine-registry-no-chat-engine',
+      severity: 'error',
+      comment:
+        'src/server/loop/engine-registry.ts MUST NOT import chat-engine.ts at runtime — chat-engine imports the registry and injects `() => new ChatEngine()` as the factory; a reverse import creates an init-order cycle (one side sees undefined at module-eval). Extend the EngineHandle interface instead.',
+      from: { path: '^src/server/loop/engine-registry\\.ts$' },
+      to: { path: '^src/server/loop/chat-engine\\.ts$' }
+    },
+    {
+      // W4：SSE 是底层传输，按线分流探针由组合根 index.ts 注入（__setLineLiveProbe）。
+      // 若 sse 直接 import chat-engine 就会形成 chat-engine → sse → chat-engine 环，
+      // 并让"谁提供 live 判定"再次变成隐式模块副作用。
+      name: 'sse-no-chat-engine',
+      severity: 'error',
+      comment:
+        'sse.ts / sse/* MUST NOT import loop/chat-engine.ts — chat-engine is a producer on top of SSE; a reverse import creates a cycle and re-introduces implicit init-order coupling for the line-live probe. The composition root (server/index.ts) injects the probe via __setLineLiveProbe.',
+      from: { path: '^src/server/(sse\\.ts|sse/)' },
+      to: { path: '^src/server/loop/chat-engine\\.ts$' }
+    },
+    {
+      // W4：SSE 是传输层，不依赖 HTTP 路由/管理面/入口——否则路由层改动会
+      // 反向牵扯传输层，且容易把请求作用域状态带进全局客户端集合。
+      name: 'sse-no-routes-admin-index',
+      severity: 'error',
+      comment:
+        'sse.ts / sse/* MUST NOT import server/index.ts, admin-api.ts or routes/* — SSE sits below the HTTP/route layer (routes and index both call into SSE). A reverse dependency couples transport to request handling and risks pulling route-only modules into low-level callers. Keep SSE depending only on sse/* helpers, shared/* and leaf utils.',
+      from: { path: '^src/server/(sse\\.ts|sse/)' },
+      to: { path: '^src/server/(index\\.ts|admin-api\\.ts|routes/)' }
+    },
+    {
+      // 身份领域是纯下层：不得依赖传输层 / 管理 API / 进程入口。
+      name: 'line-no-transport-admin-index',
+      severity: 'error',
+      comment:
+        'src/server/line/* is a domain module (identity resolution/persistence); it MUST NOT import SSE, admin-api, routes or the process entry — those layers depend on line/*, not the other way round. Keep line/* on environment/* + loop/line-ownership + zhishi-* packages + shared.',
+      from: { path: '^src/server/line/' },
+      to: { path: '^src/server/(sse\\.ts|sse/|admin-api\\.ts|index\\.ts|routes/)' }
+    },
+    {
+      // 领域层（loop/environment/memory/task/auth）不得反向依赖进程入口 /
+      // 管理 API / HTTP 路由——入口与路由是组合根/适配层，依赖方向只能向内。
+      // （auth/roles 查 admin/routes.manifest 是路由元数据目录，不在禁止面内。）
+      name: 'domain-no-entry-admin-routes',
+      severity: 'error',
+      comment:
+        'Domain modules under src/server/{loop,environment,memory,task,auth} MUST NOT import server/index.ts, admin-api.ts or routes/* — the entry/admin/routes layers compose domain modules, never the reverse. A reverse edge turns the domain into a request-scoped module and risks init-order cycles through the entry. Pass data via arguments/callbacks instead.',
+      from: { path: '^src/server/(loop|environment|memory|task|auth)/' },
+      to: { path: '^src/server/(index\\.ts|admin-api\\.ts|routes/)' }
     }
   ],
   options: {

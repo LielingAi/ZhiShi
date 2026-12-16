@@ -45,7 +45,14 @@ vi.mock('./line-ownership', () => ({
   },
 }));
 
-import { handleLineList, handleLineShare, handleLineUnshare } from './line-admin';
+vi.mock('../line/line-registry', () => ({
+  reconcileLines: () => ({ checkedWorkspaces: 2, checkedLines: 3, issues: [{ kind: 'duplicate-line', detail: 'dup', lineId: 'ls-dup' }] }),
+  retargetLineSegment: async (loopSessionId: string, segment: string) => {
+    retargetCalls.push({ loopSessionId, segment });
+  },
+}));
+
+import { handleLineList, handleLineReconcile, handleLineShare, handleLineUnshare } from './line-admin';
 import { withLogContext } from '../logger-context';
 
 function asActor<T>(name: string, role: 'readonly' | 'operator' | 'reviewer', fn: () => T): T {
@@ -162,5 +169,14 @@ describe('line/unshare(共享 → 私有,归属改登记为调用方)', () => {
     ownershipData.set('ls-2', { owner: 'alice', updatedAt: '' });
     const r2 = await asActor('bob', 'operator', () => handleLineUnshare({ loopSessionId: 'ls-2' }));
     expect((r2.data as { already?: boolean }).already).toBe(true);
+  });
+});
+
+describe('line/reconcile(身份对账)', () => {
+  it('透传 reconcile 报告', () => {
+    const r = handleLineReconcile();
+    expect(r.success).toBe(true);
+    expect(r.data).toMatchObject({ checkedWorkspaces: 2, checkedLines: 3 });
+    expect((r.data as { issues: unknown[] }).issues).toHaveLength(1);
   });
 });

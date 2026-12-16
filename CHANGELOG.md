@@ -18,6 +18,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-16
+
+> **架构整改与协议单一源**：任务调度/蒸馏单所有者、管理面与聊天引擎/SSE/TUI 模块化拆分、环境驱动统一、SSE payload 字段 schema 生成（TS 类型 + Go 解码），全部保持既有外部行为。
+
+### Changed
+- **任务与蒸馏单所有者**：`task/service.ts`、`cron-executor.ts` 收敛任务与定时执行；`taskSchedulerOwner` 仅 `node|off`；删除 Rust 侧旧任务调度器 / 管理 API / trust 实现与 `ZHISHI_MANAGEMENT_PORT`，消除双调度与端口竞争。
+- **管理路由清单化**：新增 `admin/routes.manifest.ts`（132 条路由 handler 编译期校验 + 角色默认 `reviewer`），`server/index.ts` 分派链收敛到特殊路由分支，降低漏注册与权限漂移风险。
+- **线路绑定统一**：`line/line-registry.ts` 统一线路解析/绑定/重定向/对账，admin、CLI、启动自检共用同一入口。
+- **SSE 与聊天引擎拆分**：`sse.ts` 拆为 `sse/{routing,replay-cache,priority,transport,format,connection}.ts`；`chat-engine.ts` 拆出 `engine-registry`、`turn-runner`、`turn-tools`、`prompt-assembler`、`queue-controller`、`bg-lifecycle` 等模块，降低回归面。
+- **配置与协议单一源**：`shared/config/*` 按域拆分配置类型；SSE 事件契约由 `shared/sse-events.json` 单一源生成 TS 事件/优先级、TS payload 类型映射（`SseEventPayloadMap`）与 Go `decode_gen.go`（`Decode` 不再手写字段抽取）。
+
+### Added
+- **环境驱动统一**：`environment/driver.ts` 统一 docker/vmware/hyperv/vbox 的 `up/down/rm/exec/ps` 与能力声明，`ps` 四源采集与 `up` 后处理经驱动层编排，测试可注入不真连引擎。
+- **协议 payload schema**：全部 36 个 SSE 事件带字段级 schema（可选/可空/嵌套/Go 字段映射），新增 TS `SsePayload*` 类型与 Go 协议解码单测。
+- **内存核心直连**：服务端记忆/蒸馏/信任逻辑直接复用 `zhishi-memory-core`，删除重复实现与宿主端口重复封装。
+
+### Tests
+- 新增/更新契约、驱动、任务服务、队列控制、引擎注册、协议解码、TUI 状态等单测与集成测试；`npm test` 241 files / 2909 passed / 6 skipped；Go TUI 全包测试与 TUI `--probe` / `--probe-overlays` / `--probe-m2b` 自动探针通过。
+
 ## [2.3.0] - 2026-12-10
 
 > **换环境/切线/重置后的会话隔离修复**：修好“我发的和显示的不一样”“`you` 消失”“切到 local 后仍跑在 host 线、没有 `env_exec`”。

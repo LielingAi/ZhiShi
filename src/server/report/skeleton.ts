@@ -11,7 +11,7 @@
  */
 
 import type { LoopTranscript, LoopTranscriptEntry } from '../loop/transcript';
-import type { ResearchEvent } from '../memory/store';
+import type { ResearchEvent } from 'zhishi-memory-core/store';
 import { renderArchiveForReport, type ArchiveSnapshot } from '../loop/archive';
 import type { TaskState } from '../loop/task-state';
 import { selectDomainTemplate, type DomainTemplate, type ReportDomain } from './templates';

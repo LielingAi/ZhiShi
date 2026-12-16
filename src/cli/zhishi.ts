@@ -121,7 +121,7 @@ term      Drive embedded terminal (open/write/read/close)
   widget    Generative UI widget design guidelines (readme)
 config    Read/write application config
   auth      团队大脑鉴权 token 管理（1.8.7 P1：list / add --name X --role Y / revoke <id> / enable / disable）
-  line      研究线双线制（1.8.7 P3b：list [--workspace W] / share <loopSessionId> / unshare <loopSessionId>）
+  line      研究线双线制（1.8.7 P3b：list [--workspace W] / share <loopSessionId> / unshare <loopSessionId> / reconcile）
 status    Show app running state
   version   Show app version
   reload    Hot-reload configuration
@@ -465,6 +465,24 @@ if (!result.success) {
     // legacy 旧线)+ live/busy 标记。
     const data = (result.data as { activeLoopSessionId?: string; lines?: Array<Record<string, unknown>> }) ?? {};
     printLineList(data.lines ?? []);
+    return;
+  }
+  if (group === 'line' && action === 'reconcile') {
+    // W2：身份对账（只读）——重复绑定 / 选择悬空 / 线缺归属。
+    const data = (result.data as {
+      checkedWorkspaces?: number;
+      checkedLines?: number;
+      issues?: Array<Record<string, unknown>>;
+    }) ?? {};
+    const issues = data.issues ?? [];
+    console.log(`workspaces: ${data.checkedWorkspaces ?? 0}  lines: ${data.checkedLines ?? 0}  issues: ${issues.length}`);
+    for (const i of issues) {
+      const bits = [String(i.kind ?? 'issue'), String(i.detail ?? '')];
+      if (i.workspace) bits.push(`ws=${String(i.workspace)}`);
+      if (i.envKey) bits.push(`env=${String(i.envKey)}`);
+      if (i.lineId) bits.push(`line=${String(i.lineId)}`);
+      console.log(`- ${bits.join(' ')}`);
+    }
     return;
   }
   if (group === 'env' && action === 'open') {

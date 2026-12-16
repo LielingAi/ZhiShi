@@ -58,8 +58,8 @@ import {
   RESEARCH_DISTILL_SECTIONS,
   RESEARCH_MEMORY_INJECT_BUDGET,
   type ResearchDistilledMemory,
-} from './memory/distill-research';
-import { isResearchTaskKind, keyedDistilledEntryJudgedWrong, type MemoryKind, type ResearchTaskKind } from './memory/store';
+} from 'zhishi-memory-core/distill-research';
+import { isResearchTaskKind, keyedDistilledEntryJudgedWrong, type MemoryKind, type ResearchTaskKind } from 'zhishi-memory-core/store';
 import { RESEARCH_TASK_KINDS } from '../shared/research-kinds';
 import { loadDomainManifests, type DomainManifest } from './domains/manifest';
 import { injectionOwnerOf } from './domains/task-kind-projection';

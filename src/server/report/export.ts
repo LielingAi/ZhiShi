@@ -23,7 +23,7 @@ import type { EnvironmentEntry } from '../../shared/config-types';
 import type { ArchiveSnapshot } from '../loop/archive';
 import type { EnvExec } from '../loop/env-exec';
 import type { LoopTranscript } from '../loop/transcript';
-import type { ResearchEvent } from '../memory/store';
+import type { ResearchEvent } from 'zhishi-memory-core/store';
 import { loadTaskState as loadTaskStateFromStore, type TaskState } from '../loop/task-state';
 import { recoverEvidenceBatch } from './evidence';
 import { renderFindingDocs, renderReportIndex } from './findings';

@@ -25,7 +25,7 @@
  *   ctf（D30 补充场景）与 intel（D29 横切标签）在注入面是跨域补充。
  */
 
-import type { ResearchTaskKind } from '../memory/store';
+import type { ResearchTaskKind } from 'zhishi-memory-core/store';
 
 /** 报告骨架域（与 report/templates.ts 的 ReportDomain 同集）。 */
 export type ReportTemplateDomain = 'pentest' | 'whitebox' | 'binary' | 'generic';

@@ -17,12 +17,11 @@ import {
 } from '../agent-session';
 import { createSession, getSessionMetadata } from '../SessionStore';
 import {
-  decodeProviderEnvSnapshot,
-  findAgentByWorkspacePath,
   findProvider,
   isProviderDisabled,
   resolveProviderEnv,
 } from '../utils/admin-config';
+import { decodeProviderEnvSnapshot, findAgentByWorkspacePath } from '../utils/workspace-config';
 import { snapshotForOwnedSession } from '../utils/session-snapshot';
 import { resolveSessionConfig } from '../utils/resolve-session-config';
 import {
@@ -31,8 +30,8 @@ import {
   getPiCurrentSessionRef,
   invokePiSession,
 } from '../loop/chat-engine';
-import { isDistillArcPrompt } from '../memory/distill';
-import { isResearchDistillArcPrompt } from '../memory/distill-research';
+import { isDistillArcPrompt } from 'zhishi-memory-core/distill';
+import { isResearchDistillArcPrompt } from 'zhishi-memory-core/distill-research';
 // 1.3.2 任务二 #5：cron 完成结论登记(task/list 行 conclusion 的数据源)。
 import { recordTaskConclusion } from './task-conclusions';
 import { statSync } from 'node:fs';

@@ -250,7 +250,7 @@ export async function initializeAgent(
   // 工作区配置自解析(provider/model 镜像;会话元数据快照优先的语义
   // 在 resolveWorkspaceConfig 内)。失败不致命——pi 引擎每次 send 自行解析。
   try {
-    const { resolveWorkspaceConfig } = await import('./utils/admin-config');
+    const { resolveWorkspaceConfig } = await import('./utils/workspace-config');
     const initMeta = initialSessionId ? getSessionMetadata(initialSessionId) : null;
     const resolved = resolveWorkspaceConfig(nextAgentDir, initMeta);
     if (resolved.providerEnv) {

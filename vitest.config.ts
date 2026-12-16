@@ -32,6 +32,7 @@ export default defineConfig({
         test: {
           name: 'unit',
           environment: 'node',
+          setupFiles: ['src/test/setup-memory-ports.ts'],
           include: [
             'src/shared/**/*.test.ts',
             'src/server/**/*.unit.test.ts',
@@ -56,6 +57,7 @@ export default defineConfig({
         test: {
           name: 'stateful',
           environment: 'node',
+          setupFiles: ['src/test/setup-memory-ports.ts'],
           include: ['src/server/**/*.test.ts'],
           exclude: ['src/server/**/*.unit.test.ts', '**/node_modules/**'],
           testTimeout: 120_000,

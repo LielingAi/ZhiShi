@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { ArchiveSnapshot } from '../loop/archive';
 import type { LoopTranscript } from '../loop/transcript';
-import type { ResearchEvent } from '../memory/store';
+import type { ResearchEvent } from 'zhishi-memory-core/store';
 import {
   buildReportSkeleton,
   extractFileLineRefs,

@@ -24,7 +24,7 @@ const adminConfigMock = vi.hoisted(() => ({
   resolveWorkspaceConfig: vi.fn((): Record<string, unknown> => ({})),
 }));
 
-vi.mock('./utils/admin-config', () => adminConfigMock);
+vi.mock('./utils/workspace-config', () => adminConfigMock);
 
 type AgentSession = typeof import('./agent-session');
 type Store = typeof import('./SessionStore');

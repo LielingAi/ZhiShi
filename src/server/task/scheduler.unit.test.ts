@@ -14,13 +14,12 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { resetMemoryStoreForTest } from '../memory/store';
+import { resetMemoryStoreForTest } from 'zhishi-memory-core/store';
 import {
   checkEndConditions,
   classifyCompletion,
   computeInitialTarget,
   createTaskScheduler,
-  cronTurnExecutor,
   effectiveEndConditions,
   isProviderResolutionFailure,
   nextTickTarget,
@@ -34,6 +33,7 @@ import {
   type SchedulerOptions,
   type TaskScheduler,
 } from './scheduler';
+import { cronTurnExecutor } from './cron-executor';
 import { TaskStore, type Task, type TaskRuntimeEntry } from './store';
 
 // 缺省执行器（cronTurnExecutor）的**映射**要单独测：它把 DispatchPayload 翻成
@@ -768,12 +768,12 @@ describe('启动恢复 + 所有权闸', () => {
     expect(scheduler.activeLoopIds().sort()).toEqual([]); // 已跑完
   });
 
-  it('所有权是 rust 时 initialize 不启动任何 loop', async () => {
+  it('调度显式关闭（off）时 initialize 不启动任何 loop', async () => {
     await seed(makeTask({ id: 'rec-1', executionMode: 'recurring' }));
-    // 2.0.8 起缺省是 node；要让位必须显式声明 rust（过渡期降级路径）。
-    const scheduler = makeScheduler({ env: { ZHISHI_TASK_SCHEDULER: 'rust' } });
+    // W3 后只剩 off：显式关闭调度（rust 值已回落 node）。
+    const scheduler = makeScheduler({ env: { ZHISHI_TASK_SCHEDULER: 'off' } });
     const report = await scheduler.initialize();
-    expect(report).toEqual({ owner: 'rust', candidates: 0, armed: 0, failed: 0 });
+    expect(report).toEqual({ owner: 'off', candidates: 0, armed: 0, failed: 0 });
     expect(scheduler.activeLoopIds()).toEqual([]);
     expect(await store.readRuntime()).toEqual([]);
     expect(calls).toHaveLength(0);

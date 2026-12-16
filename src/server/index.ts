@@ -60,7 +60,7 @@ import {
 import { getActiveUnifiedLogPath } from './UnifiedLogger';
 import { getActiveSessionLogPath } from './AgentLogger';
 import { runLogRetentionSweep, startPeriodicSweep } from './log-retention';
-import { broadcast, createSseClient, getClients } from './sse';
+import { broadcast, createSseClient, getClients, __setLineLiveProbe } from './sse';
 import {
   isPiEngine,
   initPiChatEngine,
@@ -91,7 +91,9 @@ import {
   getLiveEngineState,
 } from './loop/chat-engine';
 // 1.8.7 P3b 双线制:研究线管理面(line/list、line/share、line/unshare)。
-import { handleLineList, handleLineShare, handleLineUnshare } from './loop/line-admin';
+import { handleLineList, handleLineReconcile, handleLineShare, handleLineUnshare } from './loop/line-admin';
+// W1：admin 路由注册表（分派从表派生，ACL 仍由 auth/roles.ts 把关）。
+import { ADMIN_ROUTE_MAP } from './admin/routes.manifest';
 // 1.8.7 P3b 双线制:线读写权限矩阵(私有/共享/归属未知)。
 import { canReadLine, canWriteLine, canRespondToPending } from './auth/line-access';
 import { getLineOwnership } from './loop/line-ownership';
@@ -200,8 +202,14 @@ async function ensureAgentDir(dir: string): Promise<string> {
 // Playwright 锁清理（skills seed/配置写侧随注入面瘦身删除）。
 // ============= END SKILLS CONFIG & SEED =============
 import { cleanupStalePlaywrightProfile, seedEnvironmentRecipes, seedToolSkills } from './skills-config';
-import { pruneRecallEvents } from './memory/store';
+import { pruneRecallEvents } from 'zhishi-memory-core/store';
 import { seedBundledExpert } from './expert/seed';
+import { registerMemoryHostPorts } from './memory/register-host-ports';
+// W4：SSE 按线分流探针由组合根注入——chat-engine 不再在模块加载期反向注册 sse。
+__setLineLiveProbe(hasLiveEngine);
+// W7：显式注册 memory 宿主端口（原 memory/store 壳的加载副作用）。
+registerMemoryHostPorts();
+
 /**
  * Validate that the agent directory is safe to access.
  * Prevents directory traversal attacks and access to sensitive directories.
@@ -279,17 +287,22 @@ async function routeAdminApi(pathname: string, payload: Record<string, unknown>)
 // 1.8.7 P3b 双线制:研究线管理面(handler 在 loop/line-admin.ts——小模块静态
 // 引入,不走 admin-api 惰性加载,同 auth 管理面惯例)。
   if (route === 'line/list') return handleLineList(payload);
+  if (route === 'line/reconcile') return handleLineReconcile();
   if (route === 'line/share') return await handleLineShare(payload);
   if (route === 'line/unshare') return await handleLineUnshare(payload);
 // Lazy-load admin-api (~150ms on first hit, cached thereafter)
   const api = await getAdminApi();
+  // W1：路由从注册表分派（新增/迁移路由只改 routes.manifest.ts）。
+  // special 路由（index.ts 特判/代理）没有 handler，落到下面的特判分支。
+  const registeredRoute = ADMIN_ROUTE_MAP.get(route);
+  if (registeredRoute?.handler) {
+    const handler = (api as unknown as Record<string, unknown>)[registeredRoute.handler];
+    if (typeof handler !== 'function') {
+      return { success: false, error: `admin handler not found: ${registeredRoute.handler}` };
+    }
+    return (await (handler as (p: unknown) => unknown)(payload)) as Record<string, unknown>;
+  }
 // Model commands
-  if (route === 'model/list') return api.handleModelList();
-  if (route === 'model/add') return api.handleModelAdd(payload as Parameters<typeof api.handleModelAdd>[0]);
-  if (route === 'model/remove') return api.handleModelRemove(payload as Parameters<typeof api.handleModelRemove>[0]);
-  if (route === 'model/set-key') return api.handleModelSetKey(payload as Parameters<typeof api.handleModelSetKey>[0]);
-  if (route === 'model/set-default') return api.handleModelSetDefault(payload as Parameters<typeof api.handleModelSetDefault>[0]);
-  if (route === 'model/verify') return await api.handleModelVerify(payload as Parameters<typeof api.handleModelVerify>[0]);
   if (route === 'model/refresh') {
     const { refreshModelCatalogs } = await import('./model-refresh');
     const outcome = await refreshModelCatalogs((payload as { id?: string })?.id);
@@ -301,92 +314,6 @@ async function routeAdminApi(pathname: string, payload: Record<string, unknown>)
       hint: `已刷新 ${ok}/${outcome.results.length} 个供应商的模型目录`,
     };
   }
-// Agent commands
-  if (route === 'agent/list') return api.handleAgentList();
-  if (route === 'agent/show') return api.handleAgentShow(payload as Parameters<typeof api.handleAgentShow>[0]);
-  if (route === 'agent/enable') return api.handleAgentEnable(payload as Parameters<typeof api.handleAgentEnable>[0]);
-  if (route === 'agent/disable') return api.handleAgentDisable(payload as Parameters<typeof api.handleAgentDisable>[0]);
-  if (route === 'agent/set') return api.handleAgentSet(payload as Parameters<typeof api.handleAgentSet>[0]);
-  // Environment engine probe (安全研究员版 P1 E1)
-  if (route === 'environment/engines') return await api.handleEnvironmentEngines(payload as Parameters<typeof api.handleEnvironmentEngines>[0]);
-// Named environments (安全研究员版 P1 E3)
-  if (route === 'environment/list') return api.handleEnvironmentList();
-  if (route === 'environment/add') return await api.handleEnvironmentAdd(payload as Record<string, unknown>);
-  if (route === 'environment/open') return await api.handleEnvironmentOpen(payload as Parameters<typeof api.handleEnvironmentOpen>[0]);
-// Environment recipes + docker lifecycle (安全研究员版 P1 E4)
-  if (route === 'environment/recipes') return api.handleEnvironmentRecipes();
-  if (route === 'environment/up') return await api.handleEnvironmentUp(payload as Parameters<typeof api.handleEnvironmentUp>[0]);
-  if (route === 'environment/down') return await api.handleEnvironmentDown(payload as Parameters<typeof api.handleEnvironmentDown>[0]);
-  // 1.5.10 显式重建/重置入口（docker：镜像为主三层模型）
-  if (route === 'environment/rebuild') return await api.handleEnvironmentRebuild(payload as Parameters<typeof api.handleEnvironmentRebuild>[0]);
-  if (route === 'environment/reset') return await api.handleEnvironmentReset(payload as Parameters<typeof api.handleEnvironmentReset>[0]);
-  if (route === 'environment/ps') return await api.handleEnvironmentPs();
-  if (route === 'environment/discover') return await api.handleEnvironmentDiscover();
-  // 1.6.3 #8：本机镜像删除（docker rmi 语义；登记环境占用/容器引用拒绝）
-  if (route === 'environment/image-remove') return await api.handleEnvironmentImageRemove(payload as Parameters<typeof api.handleEnvironmentImageRemove>[0]);
-  // 1.3.7 场景 3：能力集合重推 + 回写（GUI 手动刷新入口）
-  if (route === 'environment/capability-refresh') return await api.handleEnvironmentCapabilityRefresh(payload as Parameters<typeof api.handleEnvironmentCapabilityRefresh>[0]);
-  // 1.3.8 多配方：绑定集合整体替换（含主配方，不进域裁决）
-  if (route === 'environment/bind-recipes') return await api.handleEnvironmentBindRecipes(payload as Parameters<typeof api.handleEnvironmentBindRecipes>[0]);
-  // 域包清单层(P2 多域抽象层)
-  if (route === 'domain/list') return api.handleDomainList();
-  if (route === 'domain/check') return await api.handleDomainCheck(payload as Parameters<typeof api.handleDomainCheck>[0]);
-  // 1.4.4 研究档案（GUI 研究面板：查询/人纠正）
-  if (route === 'archive/list') return api.handleArchiveList(payload as Parameters<typeof api.handleArchiveList>[0]);
-  if (route === 'archive/correct') return await api.handleArchiveCorrect(payload as Parameters<typeof api.handleArchiveCorrect>[0]);
-  if (route === 'archive/resolve') return await api.handleArchiveResolve(payload as Parameters<typeof api.handleArchiveResolve>[0]);
-  if (route === 'archive/abandon') return await api.handleArchiveAbandon(payload as Parameters<typeof api.handleArchiveAbandon>[0]);
-  // 1.8.4 桥接投影面（dsh-zhishi-tools）：模型语义档案写 / claims 投影
-  if (route === 'archive/op') return await api.handleArchiveOp(payload as Parameters<typeof api.handleArchiveOp>[0]);
-  if (route === 'claims/read') return api.handleClaimsRead(payload as Parameters<typeof api.handleClaimsRead>[0]);
-  if (route === 'environment/adopt') return await api.handleEnvironmentAdopt(payload as Parameters<typeof api.handleEnvironmentAdopt>[0]);
-  if (route === 'environment/setup') return await api.handleEnvironmentSetup(payload as Parameters<typeof api.handleEnvironmentSetup>[0]);
-  if (route === 'environment/install') return await api.handleEnvironmentInstall(payload as Parameters<typeof api.handleEnvironmentInstall>[0]);
-  if (route === 'environment/build') return await api.handleEnvironmentBuild(payload as Parameters<typeof api.handleEnvironmentBuild>[0]);
-  if (route === 'environment/rm') return await api.handleEnvironmentRm(payload as Parameters<typeof api.handleEnvironmentRm>[0]);
-  // 2.0-M1 台账治理：同名重复登记合并（只摘登记，不删底层实体）
-  if (route === 'environment/merge') return await api.handleEnvironmentMerge(payload as Parameters<typeof api.handleEnvironmentMerge>[0]);
-  // 2.0-M1 台账治理：僵尸清理（候选清单只读 + 勾选后逐个 rm）
-  if (route === 'environment/prune/list') return await api.handleEnvironmentPruneList();
-  if (route === 'environment/prune/apply') return await api.handleEnvironmentPruneApply(payload as Parameters<typeof api.handleEnvironmentPruneApply>[0]);
-  // 2.0-M2 注视语义：只读查看任意环境的线（不触引擎）
-  if (route === 'environment/peek') return await api.handleEnvironmentPeek(payload as Parameters<typeof api.handleEnvironmentPeek>[0]);
-  // 2.0-M3 跨环境直达：extract→暂存→put 单命令编排
-  if (route === 'environment/xfer') return await api.handleEnvironmentXfer(payload as Parameters<typeof api.handleEnvironmentXfer>[0]);
-  // 1.6.6 改名（别名：只动 name，id 是身份不改）
-  if (route === 'environment/rename') return await api.handleEnvironmentRename(payload as Parameters<typeof api.handleEnvironmentRename>[0]);
-  // 2.0.6 条目字段部分更新（唯一能改/摘 keyPath、passwordRef 的路）
-  if (route === 'environment/set') return await api.handleEnvironmentSet(payload as Parameters<typeof api.handleEnvironmentSet>[0]);
-  if (route === 'environment/exec') return await api.handleEnvironmentExec(payload as Parameters<typeof api.handleEnvironmentExec>[0]);
-  // W1(design-spec §6.1/§6.4)— 环境快照/回滚(vmware vmrun;docker 暂未支持)
-  if (route === 'environment/snapshot') return await api.handleEnvironmentSnapshot(payload as Parameters<typeof api.handleEnvironmentSnapshot>[0]);
-  if (route === 'environment/rollback') return await api.handleEnvironmentRollback(payload as Parameters<typeof api.handleEnvironmentRollback>[0]);
-  if (route === 'environment/extract') return await api.handleEnvironmentExtract(payload as Parameters<typeof api.handleEnvironmentExtract>[0]);
-  // 1.6.4 M0 传入通道（extract 的反向：scp 上传 / vmrun copyFileToGuest）
-  if (route === 'environment/push') return await api.handleEnvironmentPush(payload as Parameters<typeof api.handleEnvironmentPush>[0]);
-  // 1.8.7 P4 团队大脑：文件下载第一步（取回 → refs 化；字节走 GET /refs/:id）
-  if (route === 'environment/extract-file') return await api.handleEnvironmentExtractFile(payload as Parameters<typeof api.handleEnvironmentExtractFile>[0]);
-  // 1.2.0 研究交付——一键出报告（组装 → 敏感扫描 → 一次批准 → 回收 → 填肉 → 落盘）
-  if (route === 'report/export') return await api.handleReportExport(payload as Parameters<typeof api.handleReportExport>[0]);
-  // 1.4.1 / 1.7.7 auto loop agent（design docs/design/auto-redesign.md；runner 在 loop/auto-run.ts）
-  if (route === 'auto-run/start') return await api.handleAutoRunStart(payload as Record<string, unknown>);
-  if (route === 'auto-run/stop') return api.handleAutoRunStop(payload as Parameters<typeof api.handleAutoRunStop>[0]);
-  if (route === 'auto-run/show') return api.handleAutoRunShow(payload as Parameters<typeof api.handleAutoRunShow>[0]);
-  // 1.6.8 M2 战役端点（list/stop/resume——设计稿 §6 观察面）
-  if (route === 'campaign/list') return api.handleCampaignList(payload as Parameters<typeof api.handleCampaignList>[0]);
-  if (route === 'campaign/stop') return await api.handleCampaignStop(payload as Parameters<typeof api.handleCampaignStop>[0]);
-  if (route === 'campaign/resume') return await api.handleCampaignResume(payload as Parameters<typeof api.handleCampaignResume>[0]);
-  // 1.7.2 M5：会话 Claim 人侧入口（列表 / 遗忘）
-  if (route === 'claim/list') return api.handleClaimList(payload as Parameters<typeof api.handleClaimList>[0]);
-  if (route === 'claim/forget') return await api.handleClaimForget(payload as Parameters<typeof api.handleClaimForget>[0]);
-  // 1.6.11 会话线任务形态读/设（首条消息前即可设——战役入口语义）
-  if (route === 'session/mission') return api.handleSessionMission(payload as Parameters<typeof api.handleSessionMission>[0]);
-  if (route === 'auto-run/list') return await api.handleAutoRunList(payload as Parameters<typeof api.handleAutoRunList>[0]);
-  // 1.6.3 #4：auto-run 记录清理（终态连盘删除；活跃拒绝）
-  if (route === 'auto-run/clear') return await api.handleAutoRunClear(payload as Parameters<typeof api.handleAutoRunClear>[0]);
-// Environment selection（安全研究员版 P1 T4，D17 首屏选定的持久化）
-  if (route === 'environment/select') return await api.handleEnvironmentSelect(payload as Parameters<typeof api.handleEnvironmentSelect>[0]);
-  if (route === 'environment/current') return api.handleEnvironmentCurrent(payload as Parameters<typeof api.handleEnvironmentCurrent>[0]);
 // Tool readme — progressive-disclosure helpers (zhishi CLI on-demand docs)
   if (route === 'readme/widget') {
     const topic = route.split('/')[1];
@@ -400,53 +327,11 @@ async function routeAdminApi(pathname: string, payload: Record<string, unknown>)
   if (route.startsWith('appcraft/')) {
     return { success: false, error: 'appcraft 已随 1.2.3 移除（AppCraft 桌面自动化整体退役）' };
   }
-  // 想法流（COWORK 任务7/8）：搭子的主动提醒（附来源），经蒸馏层过滤后给 Launcher 流。
-  if (route === 'memory/active-reminders') return api.handleMemoryActiveReminders();
-  // 想法流反馈（阶段3）：捡起=存款 / 划走=取款（分寸）。
-  if (route === 'memory/reminder-feedback') return await api.handleMemoryReminderFeedback(payload as Parameters<typeof api.handleMemoryReminderFeedback>[0]);
-  // 记忆检索（阶段4）。
-  if (route === 'memory/search') return await api.handleMemorySearch(payload as Parameters<typeof api.handleMemorySearch>[0]);
-  if (route === 'memory/overview') return await api.handleMemoryOverview();
-  // 研究成败信号（安全研究员版 P1 D1，memory.db research_events 表）。
-  if (route === 'research/log') return await api.handleResearchLog(payload as Parameters<typeof api.handleResearchLog>[0]);
-  if (route === 'research/list') return await api.handleResearchList(payload as Parameters<typeof api.handleResearchList>[0]);
-  // 1.8.4 桥接投影面（dsh-zhishi-tools）：安全蒸馏摘要读 / 手动触发蒸馏弧
-  if (route === 'research/distilled') return api.handleResearchDistilled(payload as Parameters<typeof api.handleResearchDistilled>[0]);
-  if (route === 'distill/run') return await api.handleDistillRun(payload as Parameters<typeof api.handleDistillRun>[0]);
-  // 情报横切（1.1.2）：intel.db 由 sidecar 持有，更新/状态经 admin API。
-  if (route === 'intel/update') return await api.handleIntelUpdate(payload as Parameters<typeof api.handleIntelUpdate>[0]);
-  if (route === 'intel/status') return api.handleIntelStatus();
-  // 1.3.2 任务二 #3：情报配置部分更新（PATCH 语义，回写 config.json::intel）。
-  if (route === 'intel/config-update') return await api.handleIntelConfigUpdate(payload as Parameters<typeof api.handleIntelConfigUpdate>[0]);
-  // 专家知识层（1.2.1 骨架期）：expert.db 管理面。
-  if (route === 'expert/search') return await api.handleExpertSearch(payload as Parameters<typeof api.handleExpertSearch>[0]);
-  if (route === 'intel/search') return await api.handleIntelSearch(payload as Parameters<typeof api.handleIntelSearch>[0]);
-  if (route === 'expert/list') return await api.handleExpertList(payload as Parameters<typeof api.handleExpertList>[0]);
-  if (route === 'expert/show') return await api.handleExpertShow(payload as Parameters<typeof api.handleExpertShow>[0]);
-  if (route === 'expert/history') return await api.handleExpertHistory(payload as Parameters<typeof api.handleExpertHistory>[0]);
-  if (route === 'expert/rollback') return await api.handleExpertRollback(payload as Parameters<typeof api.handleExpertRollback>[0]);
-  if (route === 'expert/validate') return await api.handleExpertValidate(payload as Parameters<typeof api.handleExpertValidate>[0]);
-  if (route === 'expert/validations') return await api.handleExpertValidations(payload as Parameters<typeof api.handleExpertValidations>[0]);
-  if (route === 'expert/add') return await api.handleExpertAdd(payload as Record<string, unknown>);
-  if (route === 'expert/update') return await api.handleExpertUpdate(payload as Record<string, unknown>);
-  if (route === 'expert/rm') return await api.handleExpertRm(payload as Parameters<typeof api.handleExpertRm>[0]);
-  if (route === 'expert/drafts') return await api.handleExpertDrafts(payload);
-  if (route === 'expert/review') return await api.handleExpertReview(payload as Parameters<typeof api.handleExpertReview>[0]);
-  if (route === 'expert/promote-prefill') return await api.handleExpertPromotePrefill(payload as Parameters<typeof api.handleExpertPromotePrefill>[0]);
   if (route.startsWith('term/')) return await api.handlePanelProxy(route, payload);
   // 全局人格层（设置页「搭子」）。
   if (route === 'persona/read' || route === 'persona/write') {
     return { success: false, error: 'persona 已随安全研究员版移除(人格层整拆)' };
   }
-  // 信任账本（宪章 §5.1，memory.db）。
-  if (route === 'trust/event') return await api.handleTrustEvent(payload as unknown as Parameters<typeof api.handleTrustEvent>[0]);
-  if (route === 'trust/ledger') return await api.handleTrustLedger(payload as Parameters<typeof api.handleTrustLedger>[0]);
-  if (route === 'trust/resolve') return await api.handleTrustResolve(payload as Parameters<typeof api.handleTrustResolve>[0]);
-  if (route === 'trust/reset') return api.handleTrustReset();
-  if (route === 'trust/import') return await api.handleTrustImport(payload as Parameters<typeof api.handleTrustImport>[0]);
-// Config commands
-  if (route === 'config/get') return api.handleConfigGet(payload as Parameters<typeof api.handleConfigGet>[0]);
-  if (route === 'config/set') return api.handleConfigSet(payload as Parameters<typeof api.handleConfigSet>[0]);
 // 1.8.7 P1 团队大脑：auth 管理面（全部 reviewer-only，角色分类见 auth/roles.ts；
   // handler 在 auth/admin-routes.ts——小模块静态引入，不走 admin-api 惰性加载）。
   if (route === 'auth/list') return handleAuthList();
@@ -454,26 +339,8 @@ async function routeAdminApi(pathname: string, payload: Record<string, unknown>)
   if (route === 'auth/revoke') return await handleAuthRevoke(payload);
   if (route === 'auth/enable') return await handleAuthEnable();
   if (route === 'auth/disable') return await handleAuthDisable();
-// Task Center — tasks (v0.1.69)
-  if (route === 'task/list') return await api.handleTaskList(payload as Parameters<typeof api.handleTaskList>[0]);
-  if (route === 'task/get') return await api.handleTaskGet(payload as Parameters<typeof api.handleTaskGet>[0]);
-  if (route === 'task/create-direct') return await api.handleTaskCreateDirect(payload);
-  if (route === 'task/create-from-alignment') return await api.handleTaskCreateFromAlignment(payload);
-  if (route === 'task/run') return await api.handleTaskRun(payload as Parameters<typeof api.handleTaskRun>[0]);
-  if (route === 'task/rerun') return await api.handleTaskRerun(payload as Parameters<typeof api.handleTaskRerun>[0]);
-  if (route === 'task/update') return await api.handleTaskUpdate(payload);
-        if (route === 'task/update-status') return await api.handleTaskUpdateStatus(payload);
-        if (route === 'task/accept') return await api.handleTaskAccept(payload);
-  if (route === 'task/append-session') return await api.handleTaskAppendSession(payload as Parameters<typeof api.handleTaskAppendSession>[0]);
-  if (route === 'task/archive') return await api.handleTaskArchive(payload as Parameters<typeof api.handleTaskArchive>[0]);
-  if (route === 'task/delete') return await api.handleTaskDelete(payload as Parameters<typeof api.handleTaskDelete>[0]);
-  if (route === 'task/read-doc') return await api.handleTaskReadDoc(payload as Parameters<typeof api.handleTaskReadDoc>[0]);
-  if (route === 'task/write-doc') return await api.handleTaskWriteDoc(payload as Parameters<typeof api.handleTaskWriteDoc>[0]);
 // System commands
-  if (route === 'status') return api.handleStatus();
   if (route === 'reload') return api.handleReload(payload.workspacePath as string | undefined);
-  if (route === 'version') return api.handleVersion();
-  if (route === 'help') return api.handleHelp(payload as Parameters<typeof api.handleHelp>[0]);
 return { success: false, error: `Unknown admin route: ${pathname}` };
 }
 async function serveStatic(pathname: string): Promise<Response | null> {
@@ -1631,7 +1498,7 @@ return new Response('Not Found', { status: 404 });
       // 仅当宿主 Node < 22.5 才轮到 better-sqlite3 兜底。两条路都不通则启动
       // 即显式报错，不等第一次调用才暴雷（cJSON dogfood 第 2 轮实证）。
       {
-        const { probeSqliteAvailable } = await import('./memory/store');
+        const { probeSqliteAvailable } = await import('zhishi-memory-core/store');
         const probe = probeSqliteAvailable();
         if (!probe.ok) {
           console.error(
@@ -1757,7 +1624,10 @@ currentInitPhase = 'skill-seed';
           const tasks = await store.load();
           console.log(`[task-store] 启动加载 ${tasks.length} 个任务（已跑崩溃恢复）`);
           const { getTaskScheduler } = await import('./task/scheduler');
-          const report = await getTaskScheduler(store).initialize();
+          // 组合根注入真正的执行器：scheduler（领域）不依赖 cron/routes（传输），
+          // 由这里把「一 tick 派发到 /cron/execute-sync」的实现接上。
+          const { cronTurnExecutor } = await import('./task/cron-executor');
+          const report = await getTaskScheduler(store, cronTurnExecutor).initialize();
           if (report.owner === 'node') {
             // 2.0.8：Rust 侧已不再启动调度器，这里就是接管点。日志写明"从谁手里
             // 接过来 + 接管了多少条"，出问题时第一眼能看到迁移是否发生。
@@ -1782,6 +1652,16 @@ currentInitPhase = 'skill-seed';
           }
         })
         .catch((err) => console.warn('[distill-timer] start failed (non-fatal):', err instanceof Error ? err.message : err));
+      // W2：线路由身份自检（只读）——只在发现 duplicate-line 时告警，不阻塞启动。
+      void import('./line/line-registry')
+        .then((m) => {
+          const report = m.reconcileLines();
+          const dup = report.issues.filter((i) => i.kind === 'duplicate-line');
+          if (dup.length > 0) {
+            console.warn(`[line-registry] 启动自检：检测到 ${dup.length} 条重复绑定（identity 不变量违反）`, dup.slice(0, 5));
+          }
+        })
+        .catch((err) => console.warn('[line-registry] 启动自检失败 (non-fatal):', err instanceof Error ? err.message : err));
 // 1.7.2 会话 Claim 治理（设计 §7.2 调度）— 引擎内务受护定时器:
       // 周期性扫描活跃会话线,Event→Claim 增量提取/去重/冲突收敛/生命周期。
       // 幂等游标 + 文件锁,失败静默下轮重试;不阻塞启动。

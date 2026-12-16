@@ -20,7 +20,7 @@ import {
 import { appendLoopMessages, loadLoopSession } from 'zhishi-loop-core/session';
 import { loadArchive } from './archive';
 import { loadSessionClaims } from './session-claims';
-import { resetMemoryStoreForTest } from '../memory/store';
+import { resetMemoryStoreForTest } from 'zhishi-memory-core/store';
 
 let dir: string;
 let prevDataDir: string | undefined;
@@ -106,7 +106,7 @@ describe('runClaimGovernance（fake 提取器）', () => {
     const claims = loadSessionClaims('s-owned', { dir });
     expect(claims.claims.every((c) => c.owner === 'alice')).toBe(true);
     // 治理弧落库的研究事件同样署名
-    const { listResearchEvents } = await import('../memory/store');
+    const { listResearchEvents } = await import('zhishi-memory-core/store');
     expect(listResearchEvents({ limit: 10, workspace: '/ws' })[0]?.by).toBe('alice');
     // 无登记的线 → LOCAL（本地模式 uniform 形状）
     await makeSession('s-plain', [msg('user', 'x', 1), msg('assistant', 'y', 2)]);

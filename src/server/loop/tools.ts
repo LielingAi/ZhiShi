@@ -32,7 +32,7 @@ import {
   type ResearchBugClass,
   type ResearchOutcome,
   type ResearchTaskKind,
-} from '../memory/store';
+} from 'zhishi-memory-core/store';
 import {
   abandonEntity,
   addEvidence,

@@ -11,7 +11,7 @@
  * 契约键——改 key 必须两侧同步。
  */
 
-import type { ResearchEvent, ResearchTaskKind } from '../memory/store';
+import type { ResearchEvent, ResearchTaskKind } from 'zhishi-memory-core/store';
 import { TASK_KIND_PROJECTION, type ReportTemplateDomain } from '../domains/task-kind-projection';
 
 export type ReportDomain = ReportTemplateDomain;

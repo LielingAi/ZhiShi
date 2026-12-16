@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import type { EnvironmentEntry } from '../../shared/config-types';
 import type { EnvExec } from '../loop/env-exec';
 import type { LoopTranscript } from '../loop/transcript';
-import type { ResearchEvent } from '../memory/store';
+import type { ResearchEvent } from 'zhishi-memory-core/store';
 import { exportReport, computeReportArtifactHash, type ExportReportDeps } from './export';
 
 const WS = mkdtempSync(join(tmpdir(), 'zhishi-report-line-filter-'));

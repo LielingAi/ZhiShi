@@ -12,7 +12,7 @@
  *    蒸馏哨兵时，由 index.ts 路由到这里。流程（Functional Core / Imperative
  *    Shell，纯逻辑全在 ./distill.ts）：
  *
- *      收集输入（sessions.json 近 7 天 + management API /api/task/list）
+ *      收集输入（sessions.json 近 7 天 + TaskService 任务列表）
  *      → buildDistillPrompt
  *      → 一次性 headless LLM 调用（M1: src/server/loop 的 pi one-shot，
  *        无子进程/bridge；最便宜可用模型 = provider 的 haiku 别名，
@@ -48,7 +48,7 @@ import {
   type DistillTrustEvent,
   type RecallJudgeItem,
   type TopicSessionSummary,
-} from './distill';
+} from 'zhishi-memory-core/distill';
 import {
   applyResearchDistillResult,
   buildResearchDistillPrompt,
@@ -58,7 +58,7 @@ import {
   RESEARCH_DISTILL_CRON_PROMPT,
   RESEARCH_DISTILL_INTERVAL_MINUTES,
   RESEARCH_DISTILL_MAX_EVENTS,
-} from './distill-research';
+} from 'zhishi-memory-core/distill-research';
 import {
   listGapRecurrences,
   listUndistilledResearchEvents,
@@ -70,7 +70,7 @@ import {
   settleRecallEvent,
   type RecallEvent,
   type ResearchEvent,
-} from './store';
+} from 'zhishi-memory-core/store';
 import {
   getSessionModel,
   getSessionProviderEnv,
@@ -80,7 +80,7 @@ import { resolveSessionModelAliases } from '../utils/model-aliases';
 import { getZhiShiDataDir } from '../utils/app-dirs';
 import { ensureDirSync } from '../utils/fs-utils';
 import { loadConfig, loadProjects, findEffectiveProvider, resolveProviderEnv } from '../utils/admin-config';
-import { managementApi } from '../utils/management-api';
+import { createTaskService } from '../task/service';
 import { withFileLock } from '../utils/file-lock';
 import { workspacePathsEqual } from '../../shared/workspacePath';
 import { stripBom } from '../../shared/utils';
@@ -160,23 +160,23 @@ function collectRecentSessions(_workspacePath: string, now: number = Date.now())
     }));
 }
 
-/** 从 management API /api/task/list 收集近 7 天的任务（全工作区；不可用就空数组，不阻塞蒸馏）。 */
+/** 从 TaskService 收集近 7 天的任务（全工作区；不可用就空数组，不阻塞蒸馏）。 */
 async function collectRecentTasks(_workspacePath: string, now: number = Date.now()): Promise<DistillTaskSummary[]> {
-  const resp = await managementApi('/api/task/list');
-  if (!resp.ok || !Array.isArray(resp.tasks)) {
-    console.warn(`[distill] /api/task/list 不可用（${String(resp.error ?? 'unknown')}），仅基于会话蒸馏`);
+  const resp = await createTaskService().list();
+  if (!resp.ok) {
+    console.warn(`[distill] task list 不可用（${resp.error}），仅基于会话蒸馏`);
     return [];
   }
   const cutoff = now - DISTILL_LOOKBACK_DAYS * 24 * 3600 * 1000;
-  return (resp.tasks as Array<Record<string, unknown>>)
-    .filter((t) => t.deleted !== true)
-    .filter((t) => typeof t.updatedAt === 'number' && t.updatedAt >= cutoff)
-    .sort((a, b) => (b.updatedAt as number) - (a.updatedAt as number))
+  return resp.tasks
+    .filter((t) => !t.deleted)
+    .filter((t) => Number.isFinite(t.updatedAt) && t.updatedAt >= cutoff)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, DISTILL_MAX_TASKS)
     .map((t) => ({
-      name: typeof t.name === 'string' ? t.name : '',
-      status: typeof t.status === 'string' ? t.status : undefined,
-      updatedAt: t.updatedAt as number,
+      name: t.name,
+      status: t.status,
+      updatedAt: t.updatedAt,
     }));
 }
 
@@ -886,18 +886,20 @@ async function seedArcTask(opts: {
     ensureDirSync(join(getZhiShiDataDir(), 'memory', 'distilled'));
     const lockPath = join(getZhiShiDataDir(), 'memory', 'distilled', '.seed.lock');
     await withFileLock({ lockPath }, async () => {
-      const list = await managementApi('/api/task/list?includeSystem=true');
-      if (!list.ok || !Array.isArray(list.tasks)) {
+      const taskService = createTaskService();
+      const list = await taskService.list({ includeSystem: true });
+      if (!list.ok) {
         // 2.0.7：以前这里静默 return，用户完全看不到"蒸馏从未被播种"。
-        console.warn(`${logTag} task list 不可用（${String(list.error ?? 'unknown')}）——本轮不播种，下次启动/管理 API 就绪后重试`);
+        console.warn(`${logTag} task list 不可用（${list.error}）——本轮不播种，下次启动/任务服务就绪后重试`);
         return;
       }
-      const exists = (list.tasks as Array<{ name?: unknown; deleted?: unknown; dispatchOrigin?: unknown }>)
-        .some((t) => t?.name === cronName && t?.deleted !== true && t?.dispatchOrigin === 'system');
+      const exists = list.tasks.some(
+        (t) => t.name === cronName && !t.deleted && t.dispatchOrigin === 'system'
+      );
       if (exists) return;
 
       const project = loadProjects().find((p) => workspacePathsEqual(p.path, host.path));
-      const created = await managementApi('/api/task/create-direct', 'POST', {
+      const created = await taskService.createDirect({
         name: cronName,
         executor: 'agent',
         workspaceId: project?.id ?? '',
@@ -908,17 +910,16 @@ async function seedArcTask(opts: {
         runMode: 'new-session',
         dispatchOrigin: 'system',
       });
-      const taskId = (created.task as { id?: unknown } | undefined)?.id;
-      if (!created.ok || typeof taskId !== 'string') {
-        console.warn(`${logTag} task seed failed: ${String(created.error ?? 'unknown')}`);
+      if (!created.ok) {
+        console.warn(`${logTag} task seed failed: ${created.error}`);
         return;
       }
       // 武装：todo → running + 起调度器（arm_task 路径）。
-      const run = await managementApi('/api/task/run', 'POST', { id: taskId });
+      const run = await taskService.run(created.taskId);
       if (run.ok) {
         console.log(`${logTag} seeded global recurring task 「${cronName}」 (every ${intervalMinutes}min, host=${host.path} via=${host.via})`);
       } else {
-        console.warn(`${logTag} task seed arming failed: ${String(run.error ?? 'unknown')}`);
+        console.warn(`${logTag} task seed arming failed: ${run.error}`);
       }
     });
   } catch (err) {

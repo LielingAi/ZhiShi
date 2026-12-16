@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { handleExpertAdd, handleExpertReview, handleExpertUpdate } from '../admin-api';
 import { insertDraft, openExpertStore, resetExpertStoreForTest } from '../expert/store';
 import { computeContentHash, validateEntry } from '../expert/validate';
-import { resetMemoryStoreForTest } from '../memory/store';
+import { resetMemoryStoreForTest } from 'zhishi-memory-core/store';
 import { withLogContext } from '../logger-context';
 
 let dir: string;

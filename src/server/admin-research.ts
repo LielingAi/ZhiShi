@@ -10,7 +10,7 @@
 
 import { loadSessionClaims } from './loop/session-claims';
 import { getPiSessionId } from './loop/chat-engine';
-import { readResearchDistilled } from './memory/distill-research';
+import { readResearchDistilled } from 'zhishi-memory-core/distill-research';
 import { runDistillArc, runResearchDistillArc, type DistillArcResult } from './memory/distill-runner';
 
 /** 与 admin-api.ts 的 AdminResponse 形状一致（提取处保持独立定义）。 */

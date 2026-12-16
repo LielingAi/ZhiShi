@@ -21,7 +21,7 @@ import {
   ENV_EXEC_TOOL_NAME,
 } from './tools';
 import { correctEntity, loadArchive } from './archive';
-import { listResearchEvents, resetMemoryStoreForTest } from '../memory/store';
+import { listResearchEvents, resetMemoryStoreForTest } from 'zhishi-memory-core/store';
 import { insertEntry, openExpertStore, resetExpertStoreForTest } from '../expert/store';
 import type { ValidatedExpertEntry } from '../expert/validate';
 import { createBgRegistry } from './bg-registry';

@@ -399,69 +399,21 @@ export function isProviderResolutionFailure(message: string | undefined): boolea
   return message.includes('not found in config') || message.includes('has no API Key');
 }
 
-// ============ 缺省执行器（S5：真的跑 turn） ============
+// ============ 缺省执行器 ============
 
 /**
- * 缺省执行器：把一 tick 派发给 `runCronExecuteSync`（`cron/routes.ts` 的编排
- * 函数，HTTP 壳与调度器共用同一个实现）。
+ * 缺省执行器：**未接线**的失败实现。
  *
- * 为什么用**动态 import**：`cron/routes.ts` 会把 agent-session / chat-engine /
- * SessionStore / memory 蒸馏整张图拉进来。静态 import 会让"只想读一下任务索引"
- * 的路径也背上这份冷启动成本；动态 import 只在真要执行时才付。
- *
- * 仍然受 `taskSchedulerOwner()==='node'` 闸约束 —— 闸在 `initialize()`，本函数
- * 不重复判（只在闸放行之后才会被调到）。
+ * 真正的执行器在 `task/cron-executor.ts`（`cronTurnExecutor`），由组合根
+ * （`index.ts` 启动时）通过 `getTaskScheduler(store, cronTurnExecutor)` 注入。
+ * 这样 `task/scheduler.ts`（领域）不再依赖 `cron/routes.ts`（传输/编排），
+ * 消除 scheduler → cron/routes → memory/distill-* → task/service → run-ops → scheduler 的循环。
  */
-export const cronTurnExecutor: DispatchExecutor = async (task, dispatch) => {
-  const startedAt = Date.now();
-  const { runCronExecuteSync } = await import('../cron/routes');
-  const result = await runCronExecuteSync({
-    taskId: dispatch.taskId,
-    // 注意：调度器给的 prompt 已经是完整首消息（`执行任务：…` / `/task-implement …`），
-    // 路由会再包一层 <system-reminder><CRON_TASK>…，与旧 Rust 链路同形。
-    prompt: dispatch.prompt,
-    sessionId: dispatch.sessionId,
-    isFirstExecution: dispatch.isFirstExecution,
-    aiCanExit: dispatch.aiCanExit,
-    // DispatchPayload 里这些是宽类型（string），路由侧是窄 union —— 边界处收窄，
-    // 值本身来自 Task 行（写路径已按同样的枚举校验过）。
-    permissionMode: dispatch.permissionMode === '' ? undefined : (dispatch.permissionMode as CronPayload['permissionMode']),
-    model: dispatch.model,
-    providerId: dispatch.providerId,
-    runtime: dispatch.runtime as CronPayload['runtime'],
-    runtimeConfig: dispatch.runtimeConfig as CronPayload['runtimeConfig'],
-    runMode: dispatch.runMode,
-    intervalMinutes: dispatch.intervalMinutes,
-    executionNumber: dispatch.executionNumber,
-    // S5 核心：任务自己的工作区。空串**不发送**（路由侧把"缺字段"和"空串"
-    // 当同一件事：回落 sidecar 启动工作区 + warn），这样旧 Rust 调度器发的
-    // payload 与新调度器发的在 wire 上同形。
-    ...(dispatch.workspacePath ? { workspacePath: dispatch.workspacePath } : {}),
-  });
-
-  const durationMs = Date.now() - startedAt;
-  const body = result.body;
-  if (body.success !== true) {
-    return {
-      ok: false,
-      // 错误串原样带回：`Provider '…' has no API Key` 这类前缀是调度器判定
-      // "永久失败 → 转 blocked" 的依据，不能包装掉。
-      error: typeof body.error === 'string' ? body.error : `cron execute-sync failed (HTTP ${result.status})`,
-      durationMs,
-    };
-  }
-  return {
-    ok: true,
-    ...(body.aiRequestedExit === true ? { aiRequestedExit: true } : {}),
-    ...(typeof body.exitReason === 'string' ? { exitReason: body.exitReason } : {}),
-    ...(typeof body.outputText === 'string' ? { outputText: body.outputText } : {}),
-    ...(typeof body.sessionId === 'string' ? { sessionId: body.sessionId } : {}),
-    durationMs,
-  };
-};
-
-/** 仅用于上面的类型收窄（避免把 routes 的类型图静态拉进来）。 */
-type CronPayload = import('../cron/routes').CronExecutePayload;
+const executorNotConfigured: DispatchExecutor = async () => ({
+  ok: false,
+  error: 'task executor not configured (composition root must inject cronTurnExecutor)',
+  durationMs: 0,
+});
 
 // ============ 小工具 ============
 
@@ -570,7 +522,7 @@ export class TaskScheduler {
     this.store = options.store;
     this.now = options.now ?? (() => Date.now());
     this.sleep = options.sleep ?? defaultSleep;
-    this.executor = options.executor ?? cronTurnExecutor;
+    this.executor = options.executor ?? executorNotConfigured;
     this.pollMs = options.pollMs ?? WALL_CLOCK_POLL_MS;
     this.executionTimeoutMs = options.executionTimeoutMs ?? EXECUTION_TIMEOUT_MS;
     this.maxLoopIterations = options.maxLoopIterations;
@@ -584,17 +536,13 @@ export class TaskScheduler {
    * arm 起来（Rust `recover_running_tasks`，task_scheduler.rs:2771）。
    *
    * **所有权闸**：`taskSchedulerOwner() !== 'node'` 时一行日志让位，不启动任何
-   * loop —— 迁移期 Rust 也在跑，双跑会让同一个任务被两套节律各 tick 一遍。
+   * loop。W3 后只剩 `off`（Rust 调度器已删除；`node` 是唯一调度者）。
    */
   async initialize(): Promise<InitializeReport> {
     const owner = taskSchedulerOwner(this.env);
     if (owner !== 'node') {
-      // rust = 过渡期显式降级（还要跑旧 Tauri 安装包时）；off = 只保留手动 run。
-      console.log(
-        owner === 'rust'
-          ? '[task-scheduler] 调度权显式让给 rust（ZHISHI_TASK_SCHEDULER=rust）——本进程不启动任何调度 loop'
-          : '[task-scheduler] 调度已显式关闭（ZHISHI_TASK_SCHEDULER=off）——本进程不启动任何调度 loop'
-      );
+      // W3 后只剩 off：显式关闭调度，只保留手动 run/rerun。
+      console.log('[task-scheduler] 调度已显式关闭（ZHISHI_TASK_SCHEDULER=off）——本进程不启动任何调度 loop');
       return { owner, candidates: 0, armed: 0, failed: 0 };
     }
 
@@ -1319,9 +1267,12 @@ let schedulerSingleton: TaskScheduler | null = null;
  * 状态。若每个调用点 `createTaskScheduler()` 各造一个，"同一任务同刻只跑一次"
  * 立刻失效（两个实例各有各的集）。`store` 只在首次构造时读入。
  */
-export function getTaskScheduler(store?: TaskStore): TaskScheduler {
+export function getTaskScheduler(store?: TaskStore, executor?: DispatchExecutor): TaskScheduler {
   if (schedulerSingleton === null) {
-    schedulerSingleton = new TaskScheduler({ store: store ?? createTaskStore() });
+    schedulerSingleton = new TaskScheduler({
+      store: store ?? createTaskStore(),
+      ...(executor ? { executor } : {}),
+    });
   }
   return schedulerSingleton;
 }

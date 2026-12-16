@@ -18,7 +18,7 @@ import { Type, type Static } from '@earendil-works/pi-ai';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 
 import { getZhiShiDataDir } from '../utils/app-dirs';
-import { RESEARCH_TASK_KINDS, isResearchTaskKind } from '../memory/store';
+import { RESEARCH_TASK_KINDS, isResearchTaskKind } from 'zhishi-memory-core/store';
 import { openExpertStore, insertDraft, type ExpertEntry } from '../expert/store';
 import { searchExpertEntries, EXPERT_SEARCH_LIMIT } from '../expert/search';
 import { computeContentHash, validateEntry, EXPERT_ENTRY_KINDS } from '../expert/validate';

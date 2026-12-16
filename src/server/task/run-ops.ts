@@ -60,23 +60,12 @@ function schedulerFor(deps: RunOpDeps): TaskScheduler {
 }
 
 /**
- * 降级说明（调度权在 rust 时用）。
- *
- * 为什么不是报错：状态迁移（todo→running）是用户能看到、也必须落盘的部分；
- * 调度权归属是运维事实。把它做成错误会让 CLI 打出"run 失败"，但任务其实已经
- * 进入 running —— 用户会重试、看到状态已变、彻底困惑。所以：迁移照做 +
- * 响应里标 `scheduler: 'rust'` + 一条可读 hint。
- */
-const RUST_OWNER_HINT =
-  '调度权当前在 rust（ZHISHI_TASK_SCHEDULER 未设为 node）：状态已按状态机迁移，但本进程未启动调度循环，' +
-  '实际派发由 Rust 侧完成。';
-
-/**
  * `task/run` —— 只在 `todo` 可用，`arm` 之后 `todo → running`
- * （actor=system / source=scheduler，Rust management_api.rs:428-446）。
+ * （actor=system / source=scheduler）。
  *
  * 顺序照 Rust：**先 arm 再迁移** —— arm 失败（终态 / 排期不可解析）时状态保持
- * 不动，用户看到的错误与"根本没派发"一致。
+ * 不动，用户看到的错误与"根本没派发"一致。`ZHISHI_TASK_SCHEDULER=off` 时
+ * 只做状态迁移、不 arm。
  */
 export async function taskRun(deps: RunOpDeps, payload: { id?: unknown }): Promise<RunOpResult> {
   const id = readId(payload.id);
@@ -115,7 +104,7 @@ export async function taskRun(deps: RunOpDeps, payload: { id?: unknown }): Promi
       return { ok: false, error: errText(err) };
     }
   } else {
-    console.warn(`[task-run] ${id} 调度权在 rust —— 跳过 arm（避免与 Rust 双跑），仅做状态迁移`);
+    console.warn(`[task-run] ${id} 调度已显式关闭（ZHISHI_TASK_SCHEDULER=off）——跳过 arm，仅做状态迁移`);
   }
 
   const transition = await taskUpdateStatus(deps.store, {
@@ -128,8 +117,7 @@ export async function taskRun(deps: RunOpDeps, payload: { id?: unknown }): Promi
   if (!transition.ok) return { ok: false, error: transition.error };
 
   const updated = transition.task as Task;
-  if (owner === 'node') return { ok: true, task: updated, scheduler: 'node' };
-  return { ok: true, task: updated, scheduler: 'rust', hint: RUST_OWNER_HINT };
+  return { ok: true, task: updated, scheduler: owner };
 }
 
 /**

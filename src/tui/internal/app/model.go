@@ -129,74 +129,28 @@ type selState struct {
 // Model 是全部状态。它不持有 net/http 之外的可变外部资源：Client 只是配置
 // 载体（BaseURL/Token），真正发请求的永远是 update.go 里的 Cmd。
 type Model struct {
-	// 连接
-	Server    string
-	Client    *client.Client
-	Sub       *client.Subscription
-	Connected bool
-	StreamErr string
-	SessionID string
-	// SessionTitle 是 sidecar 自动生成的标题（chat:session-title-changed）。
-	SessionTitle string
-	// Mission 是当前线的任务形态标签（chat:mission-changed 的 label）。
-	Mission string
-	// Bg 记录在跑的后台进程（tag → pid），chat:bg-started/finished 维护。
-	Bg         map[string]int
-	SessionSt  string
-	LastErr    string
-	LastNotice string
-	// SubGen 是订阅代次。重连时旧通道的收尾消息会晚一步到，靠代次把它丢掉，
-	// 免得把新订阅刚建立的 Connected 又改回 false。
-	SubGen int
+	// 子状态（匿名嵌入：字段提升，m.Server / m.Store 等原有访问方式不变）
+	connState
+	streamState
+	overlayState
+	inputState
+	statusState
 
 	// 布局
 	Width  int
 	Height int
 
-	// 数据
-	Store  store.Store
-	Cursor int
-	// PendingUserEcho 记录"已本地回显、还没被权威回放确认"的用户消息
-	// （本地块 ID → 正文）。回放送来同一条时删掉本地块，避免出现两次。
-	PendingUserEcho map[string]string
-	// CursorTouched 表示用户显式移动过块光标（Alt+j/k 或鼠标点块）。
-	// 没动过时，块级操作（Alt+r/y/o）落在**最新一块**上——见 expandTarget。
-	CursorTouched bool
-	OnlyFailed    bool
-	// Overlays 是覆盖层栈（栈顶独占按键，Esc 逐层退）。
-	Overlays []Overlay
 	// Cache 是这块 Model 独占的渲染缓存。用实例而不是 render 的包级缓存：
 	// 缓存键是 (ID, version)，多实例（例如测试）共用一份会互相拿到别人的
 	// 旧输出。
 	Cache *render.Cache
 
-	// 组件
-	Input textarea.Model
-	// Menu 是输入 `/` 时的命令候选（nil = 不显示）。只由输入内容派生，
-	// 不持久：Tab/Enter 接受后立刻清空。
-	Menu *slashMenu
-	// Choices 是待答的决策/越界请求（服务端 pending 的本地镜像，按 id 去重）。
-	Choices []*choiceRequest
-	// PendingImages 是下一次发送附带在 images 里的图片（Alt+i 添加，发送后清空）。
-	PendingImages []client.ChatImage
-	// AutoRun 是当前/最近的自动循环状态（由 auto-run:* 事件维护，不轮询）。
-	AutoRun *client.AutoRunInfo
-	// PermissionMode 是发送时带的权限模式：auto（默认，越界要审批）|
-	// fullAgency（后台全自主）。在会话操作面板里切换。
-	PermissionMode string
-	// At 是输入 `@` 时的文件补全候选；AtFiles 是一整个会话共用的文件表。
-	At        *atMenu
-	AtFiles   []client.WorkspaceFile
-	AtLoaded  bool
-	AtLoading bool
 	// Sel 是鼠标拖选状态。
 	Sel selState
 	// MouseOn 表示终端的鼠标上报是否被程序接管（滚轮 / 点块头）。关掉后终端
 	// 拿回鼠标，可以直接拖选复制——全屏 TUI 里这是唯一能"选字"的方式。
 	MouseOn bool
 
-	// 滚动：从底部往上滚过的行数（0 = 贴底，跟随新内容）。
-	ScrollLines int
 	// Frame 是上一帧的派生投影（行 → 块），见 frameState。
 	Frame *frameState
 
@@ -211,48 +165,19 @@ type Model struct {
 	// 没有就回落到 EnvironmentID——"我在面板里看着 kali，就 attach 到 kali"。
 	SelectedEnvID string
 
-	// 会话附加信息（状态行用）
-	ModelID       string
-	ContextUsed   int
-	ContextWindow int
-	TurnDuration  time.Duration
-	EventCounts   map[protocol.Kind]int
-
-	// 状态行数据源
-	UsageTokens int                 // message-complete 的 usage 累计（in+out）
-	TaskStarted time.Time           // 当前 turn 的起点
-	Now         time.Time           // 由 tea.Tick 每秒推进；View 用它算时长
-	Ticking     bool                // 是否已有在途的 tick 定时器（避免叠加）
-	Queued      []QueueItem         // 队列项 id 集合（按 id 去重，重放不重复计数）
-	Subagents   map[string]struct{} // 在跑的子任务 id 集合
 	Open        opener              // 外部打开命令构造器（测试注入）
 
-	// 流式块的合成 ID 序号。sidecar 的增量事件（message-chunk /
-	// thinking-chunk）不带消息 id，只能由前端给"这一段"编号；换段靠
-	// message-complete 收尾。
-	StreamSeq int
-	// NoteSeq 给提示块编号（错误/中断/桩提示）。
-	NoteSeq int
 
 	// Ctx 是所有请求的生命周期锚：退出时 Cancel 掉，SSE 长连接与在途
 	// 请求一起收尾。
 	Ctx    context.Context
 	Cancel context.CancelFunc
 
-	// 工具开始时刻：tool-result-complete 只给终态，duration 只能前端自己量。
-	ToolStarted map[string]time.Time
 
 	// 退出
 	QuitArmed bool
 	Quit      bool
 
-	// 粘贴突发检测：老 conhost 没有 bracketed paste，粘贴会被拆成逐字符 +
-	// 回车注入。用「短间隔内到达大量字符」把随后的 Enter 判成换行，而不是发送。
-	LastKeyAt time.Time
-	FastChars int
-	// PasteOverflow 是超出输入框容量的粘贴内容（textarea 包内部硬上限
-	// 10000 行）。输入框继续可编辑，溢出行原样保存，发送时拼在正文后面。
-	PasteOverflow []string
 	// Clock 是测试注入口；缺省 time.Now。
 	Clock func() time.Time
 }
@@ -270,22 +195,30 @@ func NewModel(server string, c *client.Client) Model {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	m := Model{
-		Server:          server,
-		Client:          c,
+		connState: connState{
+			Server:    server,
+			Client:    c,
+			Bg:        make(map[string]int),
+			SessionSt: "unknown",
+		},
+		streamState: streamState{
+			PendingUserEcho: make(map[string]string),
+			ToolStarted:     make(map[string]time.Time),
+		},
+		overlayState: overlayState{},
+		inputState: inputState{
+			Input:          ta,
+			PermissionMode: "auto",
+		},
+		statusState: statusState{
+			EventCounts: make(map[protocol.Kind]int),
+			Subagents:   make(map[string]struct{}),
+		},
 		Width:           defaultWidth,
 		Height:          defaultHeight,
-		Input:           ta,
 		Frame:           &frameState{maxScroll: -1},
-		EventCounts:     make(map[protocol.Kind]int),
-		ToolStarted:     make(map[string]time.Time),
-		Queued:          nil,
-		Bg:              make(map[string]int),
-		PendingUserEcho: make(map[string]string),
-		Subagents:       make(map[string]struct{}),
-		SessionSt:       "unknown",
 		Cache:           render.NewCache(),
 		Open:            defaultOpener,
-		PermissionMode:  "auto",
 		MouseOn:         false, // 默认把鼠标留给终端：拖选复制开箱即用；滚轮靠 ↑↓ 兜底（WT 会翻译）
 		Ctx:             ctx,
 		Cancel:          cancel,

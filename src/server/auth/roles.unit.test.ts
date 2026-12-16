@@ -42,13 +42,13 @@ describe('开放路由（零鉴权）', () => {
 
 describe('admin 路由分类（每档代表）', () => {
   it('只读档', () => {
-    for (const r of ['model/list', 'environment/list', 'environment/ps', 'archive/list', 'expert/show', 'config/get', 'task/list', 'status', 'claims/read']) {
+    for (const r of ['model/list', 'environment/list', 'environment/ps', 'archive/list', 'expert/show', 'config/get', 'task/list', 'status', 'claims/read', 'term/read', 'line/list', 'line/reconcile', 'persona/read', 'readme/widget']) {
       expect(requiredRoleFor(`/api/admin/${r}`, 'POST'), r).toBe('readonly');
     }
   });
 
   it('操作员档', () => {
-    for (const r of ['environment/up', 'environment/exec', 'environment/extract-file', 'archive/resolve', 'config/set', 'task/run', 'auto-run/start', 'claim/forget', 'distill/run', 'intel/update']) {
+    for (const r of ['environment/up', 'environment/exec', 'environment/extract-file', 'archive/resolve', 'config/set', 'task/run', 'auto-run/start', 'claim/forget', 'distill/run', 'intel/update', 'term/open', 'line/share', 'reload']) {
       expect(requiredRoleFor(`/api/admin/${r}`, 'POST'), r).toBe('operator');
     }
   });

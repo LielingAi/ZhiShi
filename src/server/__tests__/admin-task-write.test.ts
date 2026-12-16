@@ -26,8 +26,8 @@ import {
   handleTaskUpdateStatus,
   handleTaskWriteDoc,
 } from '../admin-api';
-import { readTrustLedger } from '../memory/trust';
-import { resetMemoryStoreForTest } from '../memory/store';
+import { readTrustLedger } from 'zhishi-memory-core/trust';
+import { resetMemoryStoreForTest } from 'zhishi-memory-core/store';
 import { createTaskStore } from '../task/store';
 
 const ORIGINAL_DATA_DIR = process.env.ZHISHI_DATA_DIR;

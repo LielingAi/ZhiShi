@@ -21,7 +21,7 @@ import { existsSync, mkdirSync } from 'fs';
 import { dirname, join } from 'path';
 
 import { getBundledSqliteEntryPoint } from '../utils/runtime';
-import type { ResearchTaskKind } from '../memory/store';
+import type { ResearchTaskKind } from 'zhishi-memory-core/store';
 import type { ExpertEntryKind, ExpertProvenance, ValidatedExpertEntry } from './validate';
 
 // ===== SQLite 驱动加载（同 intel/store.ts 模式，统一走 zhishi-memory-core/sqlite） =====

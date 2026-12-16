@@ -8,7 +8,7 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { resetMemoryStoreForTest } from '../memory/store';
+import { resetMemoryStoreForTest } from 'zhishi-memory-core/store';
 import { taskAccept } from './ops';
 import type { Task, TaskStore } from './store';
 

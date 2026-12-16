@@ -28,7 +28,7 @@ import { isAbsolute, join } from 'node:path';
 
 import { writeFileAtomic } from 'zhishi-loop-core/file-lock';
 
-import { recordTrustTransition } from '../memory/trust';
+import { recordTrustTransition } from 'zhishi-memory-core/trust';
 import { validateCronExpression } from './cron';
 import { dependencyGraphError } from './dep-graph';
 import {

@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./loop/chat-engine', () => ({ getPiSessionId: () => '' }));
 
 import { handleClaimsRead, handleDistillRun, handleResearchDistilled } from './admin-research';
-import { resetMemoryStoreForTest } from './memory/store';
+import { resetMemoryStoreForTest } from 'zhishi-memory-core/store';
 
 let dir: string;
 

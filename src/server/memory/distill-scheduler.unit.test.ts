@@ -17,7 +17,6 @@ import {
   RESEARCH_ARC_MIN_INTERVAL_MS,
   dueArcs,
   runDistillTick,
-  rustSchedulerPresent,
   startDistillTimer,
 } from './distill-scheduler';
 
@@ -145,15 +144,21 @@ describe('runDistillTick（锁 + 落盘）', () => {
 
 });
 
-describe('防双跑：Rust 调度者在场时让位', () => {
-  it('在 ZHISHI_MANAGEMENT_PORT 下不启动定时器', () => {
-    expect(rustSchedulerPresent({ ZHISHI_MANAGEMENT_PORT: '34567' })).toBe(true);
-    expect(startDistillTimer({ ZHISHI_MANAGEMENT_PORT: '34567' })).toBeNull();
+describe('定时器启动（W3：Rust 调度器已删除）', () => {
+  it('无配置 → 启动', () => {
+    const timer = startDistillTimer({});
+    expect(timer).not.toBeNull();
+    if (timer) clearInterval(timer);
   });
 
-  it('无 Management API 端口（CLI 自立 sidecar）→ 正常启动', () => {
-    expect(rustSchedulerPresent({})).toBe(false);
-    const timer = startDistillTimer({});
+  it('ZHISHI_TASK_SCHEDULER=off 只关任务调度，不影响蒸馏 timer', () => {
+    const timer = startDistillTimer({ ZHISHI_TASK_SCHEDULER: 'off' });
+    expect(timer).not.toBeNull();
+    if (timer) clearInterval(timer);
+  });
+
+  it('历史 rust 值不再让位（runtime-ownership 回落 node）', () => {
+    const timer = startDistillTimer({ ZHISHI_TASK_SCHEDULER: 'rust' });
     expect(timer).not.toBeNull();
     if (timer) clearInterval(timer);
   });

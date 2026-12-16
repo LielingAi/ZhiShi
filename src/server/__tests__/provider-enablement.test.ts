@@ -50,7 +50,8 @@ function writeCustomProvider(id: string): void {
 
 describe('server-side provider enablement', () => {
   it('does not resolve disabled providers for background runtime startup', async () => {
-    const { resolveProviderEnv, resolveWorkspaceConfig } = await import('../utils/admin-config');
+    const { resolveProviderEnv } = await import('../utils/admin-config');
+    const { resolveWorkspaceConfig } = await import('../utils/workspace-config');
     const providerId = 'custom-disabled';
     const workspacePath = join(scratch, 'workspace');
     writeCustomProvider(providerId);

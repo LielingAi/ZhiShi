@@ -5,7 +5,7 @@
  * 存 memory.db 的 task_state 表（同一连接，避免再走整文件 JSON）。
  * 写入用 version 做乐观并发；渲染进 system prompt 时有硬顶。
  */
-import { openTrustDb } from '../memory/store';
+import { openTrustDb } from 'zhishi-memory-core/store';
 
 export type TaskVerificationState = 'verified' | 'unverified' | 'failed';
 

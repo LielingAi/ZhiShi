@@ -21,7 +21,6 @@ import { roleAtLeast } from '../auth/roles';
 import {
   loadEnvSessionsMap,
   normalizeWorkspaceKey,
-  retargetEnvSessionLines,
   SHARED_LINE_SEGMENT,
 } from '../environment/env-sessions';
 import {
@@ -31,6 +30,7 @@ import {
   resolveLineAddress,
 } from './chat-engine';
 import { getLineOwnership, setLineShared, type LineOwnership } from './line-ownership';
+import { reconcileLines, retargetLineSegment } from '../line/line-registry';
 
 /** 与 admin-api.ts 的 AdminResponse 形状一致（独立定义,不回头依赖主文件）。 */
 export interface AdminResponse {
@@ -91,6 +91,11 @@ export function handleLineList(payload: { workspace?: unknown }): AdminResponse 
   return { success: true, data: { workspace, activeLoopSessionId: active, lines } };
 }
 
+/** `line/reconcile` — 身份对账（只读）：重复绑定 / 选择悬空 / 线缺归属。 */
+export function handleLineReconcile(): AdminResponse {
+  return { success: true, data: { ...reconcileLines() } };
+}
+
 /** `line/share` — 私有线 → 共享线（reviewer 或 owner；归属未知旧线仅 reviewer）。 */
 export async function handleLineShare(payload: { loopSessionId?: unknown }): Promise<AdminResponse> {
   const loopSessionId = readLoopSessionId(payload);
@@ -108,7 +113,7 @@ export async function handleLineShare(payload: { loopSessionId?: unknown }): Pro
   }
   // owner 保留(共享线上的产物署名仍归原主);shared 置位;映射行重挂 shared 段。
   await setLineShared(loopSessionId, true, undefined);
-  await retargetEnvSessionLines(loopSessionId, SHARED_LINE_SEGMENT);
+  await retargetLineSegment(loopSessionId, SHARED_LINE_SEGMENT);
   console.log(`[line] ${actor.name} 共享了研究线 ${loopSessionId}`);
   return { success: true, data: { loopSessionId, shared: true, owner: ownership?.owner ?? null } };
 }
@@ -129,7 +134,7 @@ export async function handleLineUnshare(payload: { loopSessionId?: unknown }): P
     return { success: false, error: 'forbidden' };
   }
   await setLineShared(loopSessionId, false, actor.name);
-  await retargetEnvSessionLines(loopSessionId, actor.name);
+  await retargetLineSegment(loopSessionId, actor.name);
   console.log(`[line] ${actor.name} 取消共享研究线 ${loopSessionId}(归属改登记为 ${actor.name})`);
   return { success: true, data: { loopSessionId, shared: false, owner: actor.name } };
 }

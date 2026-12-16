@@ -15,8 +15,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 
-import type { ResearchEvent } from '../memory/store';
-import { resetMemoryStoreForTest } from '../memory/store';
+import type { ResearchEvent } from 'zhishi-memory-core/store';
+import { resetMemoryStoreForTest } from 'zhishi-memory-core/store';
 import {
   autoRunFilePath,
   buildFirstTurnText,

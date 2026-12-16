@@ -17,7 +17,7 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { resetMemoryStoreForTest } from '../memory/store';
+import { resetMemoryStoreForTest } from 'zhishi-memory-core/store';
 import { taskRerun, taskRun, type RunOpFail, type RunOpOk, type RunOpResult } from './run-ops';
 import { createTaskScheduler, type TaskScheduler } from './scheduler';
 import { TaskStore, type Task, type TaskStatus } from './store';
@@ -142,15 +142,13 @@ describe('task/run', () => {
     expect((await reload('run-task-1')).status).toBe('todo');
   });
 
-  it('调度权在 rust → 降级：状态照迁移、不 arm、响应标 scheduler=rust + hint', async () => {
+  it('调度显式关闭（off）→ 降级：状态照迁移、不 arm、响应 scheduler=off', async () => {
     await seed(makeTask());
-    // 2.0.8 起缺省是 node；降级路径必须显式声明 rust。
-    const ok = expectOk(await taskRun(deps({ ZHISHI_TASK_SCHEDULER: 'rust' }), { id: 'run-task-1' }));
+    const ok = expectOk(await taskRun(deps({ ZHISHI_TASK_SCHEDULER: 'off' }), { id: 'run-task-1' }));
 
-    expect(ok.scheduler).toBe('rust');
-    expect(String(ok.hint)).toContain('调度权当前在 rust');
+    expect(ok.scheduler).toBe('off');
     expect(ok.task.status).toBe('running');
-    // 关键：没有 arm（运行态里不该出现这条，否则会和 Rust 双跑）
+    // 关键：没有 arm（运行态里不该出现这条）
     expect((await store.readRuntime()).some((e) => e.taskId === 'run-task-1')).toBe(false);
   });
 
@@ -213,7 +211,7 @@ describe('task/rerun', () => {
     expect(entry?.armed).toBe(true);
   });
 
-  it('调度权在 rust → 不 disarm / 不重置计数（由 Rust 侧自己重置），但仍迁移到 running', async () => {
+  it('调度显式关闭（off）→ 不 disarm / 不重置计数，但仍迁移到 running', async () => {
     await seed(makeTask({ status: 'done' }));
     await store.updateRuntimeEntry('run-task-1', () => ({
       taskId: 'run-task-1',
@@ -222,8 +220,8 @@ describe('task/rerun', () => {
       armed: true,
     }));
 
-    const ok = expectOk(await taskRerun(deps({ ZHISHI_TASK_SCHEDULER: 'rust' }), { id: 'run-task-1' }));
-    expect(ok.scheduler).toBe('rust');
+    const ok = expectOk(await taskRerun(deps({ ZHISHI_TASK_SCHEDULER: 'off' }), { id: 'run-task-1' }));
+    expect(ok.scheduler).toBe('off');
     expect((await reload('run-task-1')).status).toBe('running');
 
     const entry = (await store.readRuntime()).find((e) => e.taskId === 'run-task-1');

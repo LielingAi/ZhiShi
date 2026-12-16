@@ -4,13 +4,11 @@
 pub mod app_dirs;
 pub mod cli;
 mod commands;
-pub mod task_scheduler;
 pub mod i18n;
 pub mod notification;
 pub mod local_http;
 mod litellm_cache;
 pub mod logger;
-pub mod management_api;
 pub mod panel_api;
 pub mod perf_trace;
 pub mod process_cleanup;
@@ -19,8 +17,7 @@ mod proxy_config;
 mod remote_relay;
 pub mod system_binary;
 mod sidecar;
-pub mod task;
-pub mod trust;
+
 pub mod terminal;
 pub mod cli_launcher;
 pub mod usb_updater;
@@ -100,7 +97,6 @@ pub fn run() {
     let sidecar_state_for_wakelock_monitor = sidecar_state.clone();
     let sidecar_state_for_terminal_forwarder = sidecar_state.clone();
 
-    let sidecar_state_for_management = sidecar_state.clone();
     let sidecar_state_for_launcher = sidecar_state.clone();
 
     // 2.0.3 远端中继（团队大脑回环 TCP 隧道）状态——进入远端模式时
@@ -124,15 +120,6 @@ pub fn run() {
     let terminal_state = terminal::TerminalManager::new();
     let terminal_state_for_exit = terminal_state.clone();
     let terminal_state_for_panel = terminal_state.clone();
-
-    // Create Task Center state (v0.1.69 — task store)
-    let data_dir = app_dirs::zhishi_data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-    let task_state: task::ManagedTaskStore =
-        Arc::new(task::TaskStore::new(data_dir.clone()));
-    // Expose the same Arc via a OnceLock singleton so the Rust Management API
-    // (used by Node CLI bridge → /api/admin/task/*) can read/write tasks without
-    // access to Tauri `State`. It points at the same inner store.
-    task::set_task_store(task_state.clone());
 
     // Build the app first, then run with event handler
     // This allows us to handle RunEvent::ExitRequested for Cmd+Q and Dock quit
@@ -159,7 +146,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![crate::commands::get_sidecar_port])
         .manage(sidecar_state)
         .manage(terminal_state)
-        .manage(task_state)
         .manage(remote_relay_state)
         .setup(move |app| {
             // Initialize logging before acquire_lock() and cleanup_stale_sidecars()
@@ -337,17 +323,6 @@ pub fn run() {
                 });
             }
 
-            // Inject Sidecar state into management API
-            management_api::set_sidecar_state(sidecar_state_for_management);
-
-            // Start management API (internal HTTP server for Node→Rust IPC)
-            tauri::async_runtime::spawn(async move {
-                match management_api::start_management_api().await {
-                    Ok(port) => ulog_info!("[App] Management API started on port {}", port),
-                    Err(e) => ulog_error!("[App] Failed to start management API: {}", e),
-                }
-            });
-
             // Start Panel API (loopback HTTP server for external CLI →
             // embedded terminal control). Shares the same TerminalManager
             // as the app-exit cleanup path.
@@ -389,21 +364,9 @@ pub fn run() {
             });
             ulog_info!("[App] Sidecar terminal-event forwarder spawned");
 
-            // Initialize cron task manager with app handle
-            //
-            // 2.0.8：任务调度已**整体移交** Node sidecar（`src/server/task/`：
-            // 存储层 / 读写路由 / 调度器 / 执行器 / per-invoke 工作区）。
-            //
-            // 这里不再启动 `initialize_task_scheduler` —— 不是"用环境变量关掉"，
-            // 而是这个进程不再是调度者。两端同时驱动会各按各的节律 tick 同一个
-            // 任务（token 翻倍、progress 并发互写、状态机互踩），所以保留唯一
-            // owner 是硬约束。
-            //
-            // `task_scheduler.rs` / `task.rs` 的代码先留着（历史参考、迁移对拍），
-            // 但没有任何启动路径。要临时回退到 Rust 调度：
-            //   ZHISHI_TASK_SCHEDULER=rust（Node 侧同名字段会让位），
-            // 并把下面这行恢复成 spawn(initialize_task_scheduler)。
-            ulog_info!("[App] 任务调度归 sidecar（Node）—— 本进程不启动 cron 调度器");
+            // 2.0.8 / W3：任务子系统已整体移交 Node sidecar；Rust 侧 task /
+            // task_scheduler / management_api 已删除，本进程不再持有任务存储或调度。
+            ulog_info!("[App] 任务子系统归 sidecar（Node）—— 本进程不持有任务存储/调度");
 
             // Start Global Sidecar health monitor
             // Periodically checks if the Global Sidecar is alive and auto-restarts it

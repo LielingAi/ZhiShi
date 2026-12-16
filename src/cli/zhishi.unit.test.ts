@@ -743,4 +743,13 @@ describe('1.8.7 P3b：line 子命令（研究线双线制）', () => {
     expect(req!.body).toEqual({ loopSessionId: 'ls-t2' });
     expect(req?.headers.authorization).toBe('Bearer test-token-xyz');
   }, 30_000);
+
+  it('line reconcile → /api/admin/line/reconcile，打印对账摘要', async () => {
+    captured = [];
+    const r = await runCli(['line', 'reconcile']);
+    expect(r.code).toBe(0);
+    const req = captured.find((c) => c.url === '/api/admin/line/reconcile');
+    expect(req).toBeDefined();
+    expect(r.stdout).toContain('issues:');
+  }, 30_000);
 });

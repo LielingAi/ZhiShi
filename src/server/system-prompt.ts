@@ -11,10 +11,10 @@
  */
 
 import type { RuntimeType } from '../shared/types/runtime';
-import type { DistilledMemory } from './memory/distill';
-import { parseActiveReminders } from './memory/distill';
-import type { ResearchDistilledMemory } from './memory/distill-research';
-import type { ResearchTaskKind } from './memory/store';
+import type { DistilledMemory } from 'zhishi-memory-core/distill';
+import { parseActiveReminders } from 'zhishi-memory-core/distill';
+import type { ResearchDistilledMemory } from 'zhishi-memory-core/distill-research';
+import type { ResearchTaskKind } from 'zhishi-memory-core/store';
 import { buildCliToolsAppend, buildWidgetSection } from './system-prompt-cli-tools';
 import {
   buildMissionSection,
