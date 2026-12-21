@@ -117,6 +117,15 @@ export interface ExportReportData {
   evidenceCount: number;
   /** 2.1：档案结论（C#n）转成的单漏洞文件数。 */
   findingCount: number;
+  /** 2.4.2：结论摘要（供 GUI 报告结果模态展示严重度分布/清单）。 */
+  findings: Array<{
+    id: string;
+    title: string;
+    status: string;
+    evidenceCount: number;
+    severity?: string;
+    cvss?: number;
+  }>;
   /** 2.1：打包产物路径（未打包时 undefined）。 */
   archivePath?: string;
   /** 2.1：下载登记 id（host 层登记后回填；无 zip 时 undefined）。 */
@@ -309,6 +318,14 @@ export async function exportReport(
       ...(loopSessionId ? { loopSessionId } : {}),
       evidenceCount,
       findingCount: findingDocs.length,
+      findings: findingDocs.map((f) => ({
+        id: f.id,
+        title: f.title,
+        status: f.status,
+        evidenceCount: f.evidenceCount,
+        ...(f.severity ? { severity: f.severity } : {}),
+        ...(typeof f.cvss === 'number' ? { cvss: f.cvss } : {}),
+      })),
       ...(archivePath ? { archivePath } : {}),
     ...(skeleton.taskState
       ? {

@@ -18,6 +18,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.2] - 2026-12-21
+
+### Added
+- **工作区配置完整 CRUD**：新增 `agent/add`、`agent/remove` 路由（config.json `agents[]`，校验 id/绝对 workspacePath/permissionMode/重复 id）与 GUI 新建配置模态、行内二次确认删除。
+- **长耗时操作进度/取消**：新增环境作业化 API `environment/job/start|status|cancel|list`（内存作业表 + 日志/阶段/取消信号）；`environment/build`、`environment/install` 支持 `onProgress`/`AbortSignal`（子进程 `subprocess.signal` 可终止、VM ISO 下载可中止）；GUI 环境工具链显示阶段/日志/取消按钮，文件上传（XHR 百分比）/回收（流式读取 + AbortController）支持取消。
+- **GUI 自动化测试**：新增 jsdom 组件测试项目 `gui-dom`（`InputArea` 图片/权限、`AgentTab` 新建配置）；固化 `scripts/test/gui-e2e.mjs`（Headless Chrome/CDP，自动隔离 sidecar/preview，覆盖正门切换、图片附件、权限、多标签、任务/环境/设置/治理页签）；`scripts/test/windows-installer-e2e.ps1` 验证便携 ZIP/NSIS 静默安装卸载与内置 node/server/CLI/pty-runtime。
+- **多标签会话**：新增 `SessionTabs` 与持久化标签模型（`zhishi.sessionTabs`）；`/sessions/switch` 支持为新空线补建 metadata 并绑定 loopSessionId；支持 `＋ 新会话`、切换、关闭（不删线）。
+- **真正多窗口独立会话**：新增 Tauri 命令 `open_session_window` / `get_window_label`，菜单栏「❐ 新窗口」打开独立 WebView 窗口；次要窗口自建独立 loop 线（`/sessions/new`），`GuiSidecarClient.lineSessionId` 自动把 `sessionId` 注入 `/chat/*`、`/session/*`、`/sessions/fork` 与全部 admin 请求（显式字段优先），SSE 走 `/chat/stream?sessionId=<线>&attach=1` 按线订阅；次要窗口隐藏主窗口会话标签。
+- **报告与档案增强**：`report/export` 回包新增 `findings` 摘要（id/title/status/evidenceCount/severity/cvss），报告结果模态展示严重度分布与漏洞清单；档案新增时间线（实体创建/更新 + 纠正记录）与研究简报 Markdown 导出。
+- **性能与健壮性**：GUI 懒加载 Settings/Attach/History 页面；Vite manualChunks 拆分 react/markdown/xterm（消除 >500KB 单 chunk 告警）；连接失败自动重试（最多 20 次/1.5s）；任务排期变更经叶子 hook 触发调度器 bounce；任务终态/阻塞/结束条件桌面通知（Win Toast / mac osascript / Linux notify-send，组合根注入）；任务超时通过 AbortSignal 通知执行器取消并丢弃迟到结果。
+- **架构收口**：`useGuiStore.ts` 拆出 `store/task-slice.ts`（任务中心）与 `store/line-slice.ts`（多标签/切线/共享）；`admin-api.ts` 拆出 `admin-agent.ts`（工作区配置）与 `admin-model.ts`（模型/provider handlers）；`cli/zhishi.ts` 拆出 `cli/format.ts`（输出格式化 helpers，约 430 行）；环境作业/通知/hooks 独立模块；`admin-api.ts` 从 5035→约 4780 行、`cli/zhishi.ts` 从 3145→约 2710 行；`src-tauri/src/sidecar.rs` 拆出 `sidecar/sidecar_util.rs`（进程终止/Node与脚本发现/健康等待约 570 行，4000+→约 3870 行）。历史文档补充 2.4.x 校正横幅与 roadmap 状态注记。
+
+### Fixed
+- **多标签切换陈旧会话**：切换标签遇到 `Session not found` 时先查 `/sessions` 把旧 metadata UUID 映射为 `loopSessionId` 重试；线确已清理则自动移除陈旧标签并提示，保留当前活跃线；新建标签保留“新线 …”名称。
+- **GUI 多窗口按线寻址**：`GuiSidecarClient.lineSessionId` 注入 `sessionId` 且 SSE 显式 `sessionId&attach=1` 订阅；次要窗口自动建独立线并隐藏主窗口标签。
+- **Windows 安装包**：便携 ZIP 补齐 `pty-runtime`（attach 终端），NSIS/便携包新增 `npm run test:installer` 静默安装卸载与内置 node/server/CLI/pty 验证；`sidecar.rs` 拆出 `sidecar_util.rs`。
+- **任务调度 TODO 清理**：排期变更经叶子 hook 触发调度器 bounce；超时通过 AbortSignal 取消执行器并丢弃迟到结果；任务终态/阻塞/结束条件接入桌面通知。
+
+### Tests
+- `npm test`：**305 files / 3588 passed / 6 skipped / 0 failed**（含 `gui-dom` 组件测试、jobs/hooks/tabs/timeline/briefMarkdown/多窗口 line-scope 用例）；`npm run test:gui-e2e` 与 `npm run test:installer` 通过；`typecheck` / `lint`（697 modules 无依赖违规）/ `build:gui` / `build:server` / `build:cli` 通过；`cargo clippy --lib -- -D warnings` 与 `cargo test --lib`（143 passed）通过；TUI 探针三件套 + line reconcile 通过。
+
 ## [2.4.1] - 2026-12-16
 
 > **桌面 GUI 恢复 + 2.4 GUI 缺口补齐**：2.1 删除的桌面 GUI 以 v2.0.8 为基线恢复（Tauri v2 + React），补齐 2.4 服务端/TUI 已有能力，并修复启动竞态与旧语义残留。

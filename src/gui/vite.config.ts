@@ -10,6 +10,34 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('@xterm') || id.includes('xterm')) return 'vendor-xterm';
+          if (
+            id.includes('react-markdown') ||
+            id.includes('remark') ||
+            id.includes('unified') ||
+            id.includes('micromark') ||
+            id.includes('mdast') ||
+            id.includes('hast') ||
+            id.includes('rehype')
+          ) {
+            return 'vendor-markdown';
+          }
+          if (
+            id.includes('/react/') ||
+            id.includes('/react-dom/') ||
+            id.includes('/scheduler/') ||
+            id.includes('use-sync-external-store')
+          ) {
+            return 'vendor-react';
+          }
+          return undefined;
+        },
+      },
+    },
   },
   server: {
     port: 5173,

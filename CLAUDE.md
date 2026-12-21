@@ -481,6 +481,8 @@ npm run dev:gui                   # Vite GUI 开发服（:5173，配合手起 si
 npm run tauri:dev                 # Tauri 开发模式（GUI 主窗口 + Vite HMR + sidecar）
 npm run tauri:build               # 构建桌面安装包（Windows 正式流程：scripts/build/build_windows.ps1）
 npm run gen:sse-events            # sse-events.json → Go kinds/decode + TS payload 类型
+npm run test:gui-e2e              # 固化 GUI E2E（Headless Chrome/CDP + 隔离 sidecar/preview）
+npm run test:installer            # Windows 安装包 E2E（便携 ZIP/NSIS 静默安装卸载；需 build_windows.ps1 产物）
 
 ./scripts/dev/build_dev.sh        # Debug 构建
 
@@ -506,7 +508,7 @@ npm run coverage                  # 覆盖率报告（不设硬阈值，看改�
 
 **本机环境**：默认使用 PATH 中的 `node`/`npm`（Node ≥ 22.5）与 Rust 工具链；如环境缺失可显式指向本地安装目录。
 
-**当前验证基线（2.4.1）**：`npm test` 298 文件 / 3570 通过 / 6 跳过（含 GUI 55 文件 / 641 通过）；`npm run typecheck` / `eslint --max-warnings=0` / `lint:deps` 干净；`npm run build:gui` / `build:server` / `build:cli` 通过；Go TUI `go build/vet/test -count=1 ./...` 全绿；Rust `cargo check` / `cargo clippy --lib -- -D warnings` 通过；TUI 探针与 Headless Chrome GUI E2E 通过。Cargo.toml / Cargo.lock / tauri.conf / constants / README 版本由 `npm version` 同步。
+**当前验证基线（2.4.2）**：`npm test` 305 文件 / 3588 通过 / 6 跳过（含 `gui-dom` 组件测试与多窗口 line-scope 用例）；`npm run typecheck` / `eslint --max-warnings=0` / `lint:deps`（697 modules）干净；`npm run build:gui` / `build:server` / `build:cli` 通过；Go TUI `go build/vet/test -count=1 ./...` 全绿；Rust `cargo clippy --lib -- -D warnings` + `cargo test --lib` 143 passed；TUI 探针、Headless Chrome GUI E2E（`npm run test:gui-e2e`）与安装包 E2E（`npm run test:installer`）通过。Cargo.toml / Cargo.lock / tauri.conf / constants / README 版本由 `npm version` 同步。
 
 
 

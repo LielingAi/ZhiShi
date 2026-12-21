@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 
 import * as api from '../client/api';
-import type { EnvEntry, EnvironmentEnginesReport, Recipe } from '../client/api';
+import type { EnvEntry, EnvironmentEnginesReport, EnvironmentJob, Recipe } from '../client/api';
 import { getGuiClient, useGuiStore } from '../store/useGuiStore';
 
 /** 环境字段编辑（environment/set）：ssh/vm 条件字段编辑，blank = 清除该字段。 */
@@ -127,6 +127,8 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
   const [report, setReport] = useState<EnvironmentEnginesReport | null>(null);
   const [engineBusy, setEngineBusy] = useState(false);
   const [installBusy, setInstallBusy] = useState<string | null>(null);
+  const [job, setJob] = useState<EnvironmentJob | null>(null);
+  const jobPollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const vmRecipes = recipes.filter((r: Recipe) => r.base === 'vm');
   const [buildRecipe, setBuildRecipe] = useState('');
@@ -134,7 +136,7 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
   const [diskGb, setDiskGb] = useState('40');
   const [memMb, setMemMb] = useState('4096');
   const [cpus, setCpus] = useState('4');
-  const [buildBusy, setBuildBusy] = useState(false);
+
 
   const [removingImage, setRemovingImage] = useState<string | null>(null);
   const [imageBusy, setImageBusy] = useState<string | null>(null);
@@ -144,6 +146,10 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
   const [transferBusy, setTransferBusy] = useState(false);
   const [pickedFile, setPickedFile] = useState<File | null>(null);
   const [transferMsg, setTransferMsg] = useState('');
+  const [transferPct, setTransferPct] = useState<number | null>(null);
+  const [transferLabel, setTransferLabel] = useState('');
+  const xhrRef = useRef<XMLHttpRequest | null>(null);
+  const abortRef = useRef<{ cancelled: boolean; controller?: AbortController }>({ cancelled: false });
 
   const loadEngines = useCallback(async (forceFresh: boolean) => {
     const c = getGuiClient();
@@ -163,53 +169,106 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
 
   useEffect(() => {
     void loadEngines(false);
+    return () => {
+      if (jobPollTimer.current) clearTimeout(jobPollTimer.current);
+    };
   }, [loadEngines]);
+
+  const stopPolling = () => {
+    if (jobPollTimer.current) {
+      clearTimeout(jobPollTimer.current);
+      jobPollTimer.current = null;
+    }
+  };
+
+  const pollJob = useCallback((id: string, kind: 'build' | 'install') => {
+    const tick = async () => {
+      const c = getGuiClient();
+      if (!c) return;
+      const res = await api.environmentJobStatus(c, id).catch(() => ({ success: false as const }));
+      if (!res.success || !res.data?.job) {
+        stopPolling();
+        setJob(null);
+        showToast('作业状态读取失败（作业可能已随 sidecar 重启丢失）');
+        return;
+      }
+      const next = res.data.job;
+      setJob(next);
+      if (next.status === 'running') {
+        jobPollTimer.current = setTimeout(() => void tick(), 700);
+        return;
+      }
+      stopPolling();
+      if (next.status === 'done') {
+        showToast(`✓ ${kind === 'build' ? 'VM 模板构建' : '引擎安装作业'}完成`);
+        if (kind === 'install') void loadEngines(true);
+      } else if (next.status === 'cancelled') {
+        showToast('作业已取消');
+      } else {
+        showToast(`作业失败：${next.error ?? '未知错误'}`);
+      }
+    };
+    void tick();
+  }, [loadEngines, showToast]);
+
+  const runJob = async (
+    kind: 'build' | 'install',
+    payload: Record<string, unknown>,
+  ) => {
+    const c = getGuiClient();
+    if (!c) return;
+    stopPolling();
+    const res = await api.environmentJobStart(c, { ...payload, kind }).catch((err: unknown) => ({
+      success: false as const,
+      error: err instanceof Error ? err.message : String(err),
+    }));
+    if (!res.success || !res.data?.job) {
+      showToast(`启动作业失败：${res.error ?? '未知错误'}`);
+      return;
+    }
+    setJob(res.data.job);
+    pollJob(res.data.job.id, kind);
+  };
+
+  const cancelJob = async () => {
+    if (!job) return;
+    const c = getGuiClient();
+    if (!c) return;
+    const res = await api.environmentJobCancel(c, job.id).catch(() => ({ success: false as const }));
+    if (res.success && res.data?.job) {
+      setJob(res.data.job);
+      stopPolling();
+      showToast('已请求取消作业（正在终止子进程）');
+    } else {
+      showToast('取消作业失败');
+    }
+  };
 
   useEffect(() => {
     if (!buildRecipe && vmRecipes.length > 0) setBuildRecipe(vmRecipes[0]!.id);
   }, [buildRecipe, vmRecipes]);
 
   const install = async (kind: api.EngineInstallKind) => {
-    const c = getGuiClient();
-    if (!c) return;
     setInstallBusy(kind);
     try {
-      const res = await api.environmentInstall(c, kind);
-      if (!res.success) {
-        showToast(`安装失败：${res.error ?? '未知错误'}`);
-        return;
-      }
-      showToast(res.data?.message ?? `✓ ${kind} 安装完成`);
-      await loadEngines(true);
+      await runJob('install', { engine: kind });
     } finally {
       setInstallBusy(null);
     }
   };
 
   const buildTemplate = async () => {
-    const c = getGuiClient();
-    if (!c) return;
     if (!buildRecipe) {
       showToast('先选择 VM 配方');
       return;
     }
-    setBuildBusy(true);
-    try {
-      const res = await api.environmentBuild(c, {
-        recipe: buildRecipe,
-        ...(isoPath.trim() ? { isoPath: isoPath.trim() } : {}),
-        diskGb: Number(diskGb) || undefined,
-        memMb: Number(memMb) || undefined,
-        cpus: Number(cpus) || undefined,
-      });
-      if (!res.success) {
-        showToast(`构建 VM 模板失败：${res.error ?? '未知错误'}`);
-        return;
-      }
-      showToast(`✓ VM 模板已构建${res.data?.address ? `（address ${res.data.address}）` : ''}`);
-    } finally {
-      setBuildBusy(false);
-    }
+    await runJob('build', {
+      recipe: buildRecipe,
+      ...(isoPath.trim() ? { isoPath: isoPath.trim() } : {}),
+      diskGb: Number(diskGb) || undefined,
+      memMb: Number(memMb) || undefined,
+      cpus: Number(cpus) || undefined,
+    });
   };
 
   const removeImage = async (id: string) => {
@@ -247,25 +306,42 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
     }
     setTransferBusy(true);
     setTransferMsg('');
+    setTransferPct(0);
+    setTransferLabel('上传中 0%');
+    abortRef.current = { cancelled: false };
     try {
       const q = new URLSearchParams({
         envId: envId.trim(),
         envPath: envPath.trim(),
         name: pickedFile.name,
       });
-      const res = await fetch(`${c.base.replace(/\/+$/, '')}/api/files/upload?${q.toString()}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          ...(c.authToken ? { Authorization: `Bearer ${c.authToken}` } : {}),
-        },
-        body: pickedFile,
+      const result = await new Promise<{ ok: boolean; status: number; text: string }>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhrRef.current = xhr;
+        xhr.open('POST', `${c.base.replace(/\/+$/, '')}/api/files/upload?${q.toString()}`);
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        if (c.authToken) xhr.setRequestHeader('Authorization', `Bearer ${c.authToken}`);
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            const pct = Math.round((ev.loaded / ev.total) * 100);
+            setTransferPct(pct);
+            setTransferLabel(`上传中 ${pct}%（${(ev.loaded / 1048576).toFixed(1)}/${(ev.total / 1048576).toFixed(1)} MB）`);
+          }
+        };
+        xhr.onload = () => resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, text: xhr.responseText });
+        xhr.onerror = () => reject(new Error('网络错误'));
+        xhr.onabort = () => reject(Object.assign(new Error('已取消'), { name: 'AbortError' }));
+        xhr.send(pickedFile);
       });
-      const j = (await res.json().catch(() => null)) as
-        | { success?: boolean; error?: string; data?: { refId?: string; sha256?: string; bytes?: number } }
-        | null;
-      if (!res.ok || !j?.success) {
-        const msg = `上传失败：${j?.error ?? `HTTP ${res.status}`}`;
+      const j = (() => {
+        try {
+          return JSON.parse(result.text) as { success?: boolean; error?: string; data?: { sha256?: string; bytes?: number } };
+        } catch {
+          return null;
+        }
+      })();
+      if (!result.ok || !j?.success) {
+        const msg = `上传失败：${j?.error ?? `HTTP ${result.status}`}`;
         setTransferMsg(msg);
         showToast(msg);
         return;
@@ -274,11 +350,15 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
       setTransferMsg(msg);
       showToast(msg);
     } catch (err) {
-      const msg = `上传失败：${err instanceof Error ? err.message : String(err)}`;
+      const aborted = err instanceof Error && err.name === 'AbortError';
+      const msg = aborted ? '上传已取消' : `上传失败：${err instanceof Error ? err.message : String(err)}`;
       setTransferMsg(msg);
       showToast(msg);
     } finally {
+      xhrRef.current = null;
       setTransferBusy(false);
+      setTransferPct(null);
+      setTransferLabel('');
     }
   };
 
@@ -291,8 +371,13 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
     }
     setTransferBusy(true);
     setTransferMsg('');
+    setTransferPct(null);
+    setTransferLabel('服务端回收文件中…');
+    const controller = new AbortController();
+    abortRef.current = { cancelled: false, controller };
     try {
       const ex = await api.environmentExtractFile(c, { id: envId.trim(), envPath: envPath.trim() });
+      if (abortRef.current.cancelled) throw Object.assign(new Error('已取消'), { name: 'AbortError' });
       if (!ex.success || !ex.data?.refId) {
         const msg = `回收失败：${ex.error ?? '无 refId'}`;
         setTransferMsg(msg);
@@ -301,6 +386,7 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
       }
       const refRes = await fetch(`${c.base.replace(/\/+$/, '')}/refs/${encodeURIComponent(ex.data.refId)}`, {
         headers: c.authToken ? { Authorization: `Bearer ${c.authToken}` } : {},
+        signal: controller.signal,
       });
       if (!refRes.ok) {
         const msg = `下载失败：HTTP ${refRes.status}`;
@@ -308,7 +394,35 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
         showToast(msg);
         return;
       }
-      const blob = await refRes.blob();
+      const total = Number(refRes.headers.get('content-length') ?? '') || 0;
+      let blob: Blob;
+      if (refRes.body) {
+        const reader = refRes.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let received = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (abortRef.current.cancelled) {
+            await reader.cancel().catch(() => {});
+            throw Object.assign(new Error('已取消'), { name: 'AbortError' });
+          }
+          if (done) break;
+          if (value) {
+            chunks.push(value);
+            received += value.byteLength;
+            const pct = total > 0 ? Math.round((received / total) * 100) : null;
+            setTransferPct(pct);
+            setTransferLabel(
+              total > 0
+                ? `下载中 ${pct}%（${(received / 1048576).toFixed(1)}/${(total / 1048576).toFixed(1)} MB）`
+                : `下载中 ${(received / 1048576).toFixed(1)} MB`,
+            );
+          }
+        }
+        blob = new Blob(chunks as BlobPart[]);
+      } else {
+        blob = await refRes.blob();
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -321,12 +435,22 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
       setTransferMsg(msg);
       showToast(msg);
     } catch (err) {
-      const msg = `回收失败：${err instanceof Error ? err.message : String(err)}`;
+      const aborted = abortRef.current.cancelled || (err instanceof Error && err.name === 'AbortError');
+      const msg = aborted ? '回收已取消' : `回收失败：${err instanceof Error ? err.message : String(err)}`;
       setTransferMsg(msg);
       showToast(msg);
     } finally {
       setTransferBusy(false);
+      setTransferPct(null);
+      setTransferLabel('');
     }
+  };
+
+  const cancelTransfer = () => {
+    abortRef.current.cancelled = true;
+    abortRef.current.controller?.abort();
+    try { xhrRef.current?.abort(); } catch { /* ignore */ }
+    showToast('已请求取消传输');
   };
 
   const installButtons: Array<{ kind: api.EngineInstallKind; label: string }> = [
@@ -336,6 +460,7 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
     { kind: 'windows-sdk', label: '安装 Windows SDK' },
     { kind: 'windbg', label: '安装 WinDbg' },
   ];
+  const runningJob = job?.status === 'running';
 
   return (
     <div className="modal-backdrop open" onClick={onClose}>
@@ -371,11 +496,46 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
           )}
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
             {installButtons.map((b) => (
-              <button key={b.kind} className="btn small" disabled={installBusy !== null} onClick={() => void install(b.kind)}>
+              <button key={b.kind} className="btn small" disabled={installBusy !== null || runningJob} onClick={() => void install(b.kind)}>
                 {installBusy === b.kind ? '安装中…' : b.label}
               </button>
             ))}
           </div>
+
+          {job && (
+            <div style={{ marginTop: 10, padding: 8, border: '1px solid rgba(255,255,255,0.12)', borderRadius: 6 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <span className="sr-label">
+                  作业 {job.id} · {job.kind === 'build' ? 'VM 模板构建' : '引擎安装'} ·{' '}
+                  {job.status === 'running' ? '运行中' : job.status === 'done' ? '✓ 完成' : job.status === 'cancelled' ? '已取消' : '✗ 失败'}
+                </span>
+                {runningJob && (
+                  <button className="btn small danger" onClick={() => void cancelJob()}>取消作业</button>
+                )}
+              </div>
+              <div className="sr-desc" style={{ marginTop: 4 }}>
+                当前阶段：{job.stage}
+              </div>
+              {runningJob && (
+                <div style={{ height: 4, background: 'rgba(255,255,255,0.12)', borderRadius: 2, marginTop: 6, overflow: 'hidden' }}>
+                  <div style={{ width: '35%', height: '100%', background: 'var(--accent, #4c9aff)' }} />
+                </div>
+              )}
+              {job.error && <div className="m-error">✗ {job.error}</div>}
+              {job.status === 'done' && job.result !== undefined && job.result !== null && (
+                <div className="sr-desc" style={{ marginTop: 4, wordBreak: 'break-all' }}>
+                  结果：{JSON.stringify(job.result).slice(0, 300)}
+                </div>
+              )}
+              <div style={{ marginTop: 6, maxHeight: 120, overflowY: 'auto', fontFamily: 'monospace', fontSize: 11 }}>
+                {job.logs.slice(-12).map((l, i) => (
+                  <div key={i} style={{ color: l.level === 'error' ? '#ff7b72' : undefined }}>
+                    [{new Date(l.at).toLocaleTimeString()}] {l.stage}{l.detail ? ` · ${l.detail}` : ''}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="sg-title" style={{ marginTop: 14 }}>构建 VM 模板（environment/build）</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -389,8 +549,8 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
             <input className="f-input" style={{ width: 110 }} placeholder="磁盘 GB" value={diskGb} onChange={(e) => setDiskGb(e.target.value)} />
             <input className="f-input" style={{ width: 110 }} placeholder="内存 MB" value={memMb} onChange={(e) => setMemMb(e.target.value)} />
             <input className="f-input" style={{ width: 80 }} placeholder="CPU" value={cpus} onChange={(e) => setCpus(e.target.value)} />
-            <button className="btn small primary" disabled={buildBusy || !buildRecipe} onClick={() => void buildTemplate()}>
-              {buildBusy ? '构建中（可能数分钟）…' : '构建 VM 模板'}
+            <button className="btn small primary" disabled={runningJob || !buildRecipe} onClick={() => void buildTemplate()}>
+              {runningJob && job?.kind === 'build' ? '构建中…' : '构建 VM 模板'}
             </button>
           </div>
 
@@ -431,7 +591,20 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
             <button className="btn small" disabled={transferBusy} onClick={() => void downloadEnvFile()}>
               回收到本机
             </button>
+            {transferBusy && (
+              <button className="btn small danger" onClick={cancelTransfer}>取消传输</button>
+            )}
           </div>
+          {transferBusy && transferLabel && (
+            <div style={{ marginTop: 6 }}>
+              <div className="sr-desc">{transferLabel}</div>
+              {transferPct !== null && (
+                <div style={{ height: 4, background: 'rgba(255,255,255,0.12)', borderRadius: 2, overflow: 'hidden' }}>
+                  <div style={{ width: `${transferPct}%`, height: '100%', background: 'var(--accent, #4c9aff)' }} />
+                </div>
+              )}
+            </div>
+          )}
           {transferMsg && <div className="sr-desc" style={{ wordBreak: 'break-all' }}>{transferMsg}</div>}
 
           <div className="m-actions">

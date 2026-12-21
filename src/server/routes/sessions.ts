@@ -8,7 +8,12 @@
 // /sessions/:id/stats、/api/generate-session-title 已删；独立空线创建
 // 由 index.ts 的 POST /sessions/new 承担（2.2 多 TUI 持线）。
 
+import { existsSync } from 'node:fs';
+
+import { defaultLoopSessionDir, loopSessionFile } from 'zhishi-loop-core/session';
+
 import {
+  createSession,
   deleteSession,
   getAllSessionMetadata,
   getSessionData,
@@ -25,7 +30,7 @@ import { resolveLastRealUserMessagePreview, shrinkSessionMessagesForClient } fro
 
 import { getSessionId } from '../agent-session';
 
-import { applyPiMissionChange, controlLineGate, forkPiChat, getPiMessages, resolveControlLine, switchPiSession } from '../loop/chat-engine';
+import { applyPiMissionChange, controlLineGate, forkPiChat, getPiAgentState, getPiMessages, resolveControlLine, switchPiSession } from '../loop/chat-engine';
 import { isMissionKind, MISSION_KINDS } from '../../shared/mission';
 
 // 1.8.7 P3b 双线制:fork/switch 的线权限闸（私有线:非主写 403 / 非主且非
@@ -746,6 +751,15 @@ export async function handleSwitchSession(request: Request, jsonResponse: JsonRe
 
             targetLoopId = hit.loopSessionId ?? payload.sessionId;
 
+          } else if (existsSync(loopSessionFile(payload.sessionId, defaultLoopSessionDir()))) {
+            // 2.4.2：多标签/新窗口创建的空线（POST /sessions/new 只落 loop 文件与
+            // 归属，不写 session metadata）。按 loopSessionId 切到空线时当场补一条
+            // metadata 并绑定 loopSessionId，使 GUI 多标签可独立切换。
+            const meta = await createSession(getPiAgentState().agentDir, {
+              loopSessionId: payload.sessionId,
+            });
+            resolvedMetaId = meta.id;
+            targetLoopId = payload.sessionId;
           }
 
         }

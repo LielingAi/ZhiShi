@@ -144,7 +144,11 @@ pub fn run() {
         // 1.3.6(GUI):skills/expert 导入用系统文件选择器（目录/文件）。
         .plugin(tauri_plugin_dialog::init())
         // 1.3.0(GUI):最小 IPC 面——webview 前端拿 sidecar 端口(SSE 直连)。
-        .invoke_handler(tauri::generate_handler![crate::commands::get_sidecar_port])
+        .invoke_handler(tauri::generate_handler![
+            crate::commands::get_sidecar_port,
+            crate::commands::get_window_label,
+            crate::commands::open_session_window
+        ])
         .manage(sidecar_state)
         .manage(terminal_state)
         .manage(remote_relay_state)

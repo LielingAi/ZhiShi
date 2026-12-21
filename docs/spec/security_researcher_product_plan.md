@@ -1,5 +1,8 @@
 # 安全研究员专属智能体 —— 产品方案
 
+> **历史文档说明（2.4.x 校正）**：文中“GUI 已删除 / 无窗口宿主 / TUI 唯一交互面”等描述属于 2.1–2.4.0 前的历史阶段；2.4 起桌面 GUI 已恢复（`src/gui/` + Tauri 主窗口），当前形态见 README / CLAUDE.md。
+
+
 > 状态：**定稿**（2026-08-15）。
 > 本文档是产品层面的权威表述。技术实现映射见 `docs/security_researcher_agent_tech_plan.md`（技术方案）；对齐过程与逐条决策原文见 `docs/security_researcher_agent_design.md`（对齐记录，D1–D31）。
 > 对应仓库：u-disk（ZhiShi 安全研究员版）。

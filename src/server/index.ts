@@ -1630,7 +1630,8 @@ currentInitPhase = 'skill-seed';
           // 组合根注入真正的执行器：scheduler（领域）不依赖 cron/routes（传输），
           // 由这里把「一 tick 派发到 /cron/execute-sync」的实现接上。
           const { cronTurnExecutor } = await import('./task/cron-executor');
-          const report = await getTaskScheduler(store, cronTurnExecutor).initialize();
+          const { desktopTaskNotifier } = await import('./task/notify');
+          const report = await getTaskScheduler(store, cronTurnExecutor, desktopTaskNotifier).initialize();
           if (report.owner === 'node') {
             // 2.0.8：Rust 侧已不再启动调度器，这里就是接管点。日志写明"从谁手里
             // 接过来 + 接管了多少条"，出问题时第一眼能看到迁移是否发生。

@@ -265,3 +265,46 @@ export function isArchiveSnapshotForLine(anchor: string | null, payload: unknown
   const p = payload as { sessionId?: unknown } | null;
   return !!p && typeof p.sessionId === 'string' && p.sessionId === anchor;
 }
+
+/** 档案时间线（实体创建/更新 + 纠正记录，按时间倒序）——GUI 展示派生。 */
+export interface ArchiveTimelineItem {
+  at: string;
+  kind: 'entity' | 'correction';
+  id: string;
+  label: string;
+  text: string;
+  status?: string;
+}
+
+export function archiveTimeline(snapshot: ArchiveSnapshot): ArchiveTimelineItem[] {
+  const items: ArchiveTimelineItem[] = [];
+  for (const e of snapshot.entities) {
+    const label =
+      e.kind === 'hypothesis' ? '假设' : e.kind === 'evidence' ? '证据' : e.kind === 'finding' ? '结论' : '问题';
+    items.push({
+      at: e.updatedAt || e.createdAt,
+      kind: 'entity',
+      id: e.id,
+      label,
+      text: e.text,
+      status: e.status,
+    });
+    if (e.createdAt && e.updatedAt && e.createdAt !== e.updatedAt) {
+      items.push({ at: e.createdAt, kind: 'entity', id: e.id, label: `${label}·创建`, text: e.text, status: 'created' });
+    }
+  }
+  for (const c of snapshot.corrections) {
+    items.push({
+      at: c.createdAt,
+      kind: 'correction',
+      id: c.targetId,
+      label: c.by === 'human' ? '人工纠正' : '模型纠正',
+      text: c.reason,
+    });
+  }
+  const ts = (t: string): number => {
+    const n = Date.parse(t);
+    return Number.isFinite(n) ? n : 0;
+  };
+  return items.sort((a, b) => ts(b.at) - ts(a.at) || b.id.localeCompare(a.id));
+}

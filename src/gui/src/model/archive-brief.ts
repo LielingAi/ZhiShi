@@ -103,3 +103,26 @@ export function buildArchiveBrief(snapshot: ArchiveSnapshot): ArchiveBrief {
   closed.sort((a, b) => a.id.localeCompare(b.id, 'en'));
   return { solid, gaps, closed };
 }
+
+/** 研究简报 Markdown 导出（下载/复制用）。 */
+export function briefMarkdown(brief: ArchiveBrief): string {
+  const section = (title: string, items: ArchiveBriefItem[]): string[] => {
+    if (items.length === 0) return [];
+    return [
+      `## ${title}`,
+      '',
+      ...items.map((i) => `- ${i.id}：${i.text}${i.reason ? `（${i.reason}）` : ''}`),
+      '',
+    ];
+  };
+  const lines = [
+    '# 研究简报',
+    '',
+    `生成时间：${new Date().toISOString()}`,
+    '',
+    ...section('靠得住的结论', brief.solid),
+    ...section('还缺什么', brief.gaps),
+    ...section('已排除的路', brief.closed),
+  ];
+  return `${lines.join('\n').trimEnd()}\n`;
+}

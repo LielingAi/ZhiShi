@@ -89,10 +89,14 @@ export interface BuildInput {
   cpus?: number;
 }
 
-export type IsoDownload = (url: string, destPath: string) => Promise<void>;
+export type IsoDownload = (url: string, destPath: string, signal?: AbortSignal) => Promise<void>;
 
 export interface BuildOptions {
   exec?: VmExec;
+  /** 长任务进度回调（作业化 API 用）。 */
+  onProgress?: (stage: string, detail?: string) => void;
+  /** 取消信号：中止子进程并让流程尽早退出。 */
+  signal?: AbortSignal;
   /** ISO/SHA256SUMS 下载器（测试注入）；默认 undici fetch。 */
   download?: IsoDownload;
   /** 时钟注入（deadline 计算）；默认 Date.now。 */
@@ -292,7 +296,7 @@ export function resolveVdiskmanagerBinary(): string {
 // I/O — default exec + 下载 + sha256
 // ---------------------------------------------------------------------------
 
-async function defaultBuildExec(argv: string[], timeoutMs: number): Promise<VmExecResult> {
+async function defaultBuildExec(argv: string[], timeoutMs: number, signal?: AbortSignal): Promise<VmExecResult> {
   // vmrun / vdiskmanager 特例：自定义安装路径不进 PATH，注册表/同目录兜底解析
   const binary = argv[0] === 'vmrun'
     ? resolveVmrunBinary()
@@ -305,6 +309,7 @@ async function defaultBuildExec(argv: string[], timeoutMs: number): Promise<VmEx
     stdout: 'pipe',
     stderr: 'pipe',
     windowsHide: true,
+    signal,
   });
   const stdoutPromise = new Response(proc.stdout).text();
   const stderrPromise = new Response(proc.stderr).text();
@@ -327,9 +332,9 @@ async function defaultBuildExec(argv: string[], timeoutMs: number): Promise<VmEx
 }
 
 /** 默认下载实现：undici fetch（与 vm-adopt 的 defaultPlinkDownload 同一网络栈）。 */
-async function defaultIsoDownload(url: string, destPath: string): Promise<void> {
+async function defaultIsoDownload(url: string, destPath: string, signal?: AbortSignal): Promise<void> {
   const { fetch } = await import('undici');
-  const resp = await fetch(url, { redirect: 'follow' });
+  const resp = await fetch(url, { redirect: 'follow', signal });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   mkdirSync(dirname(destPath), { recursive: true });
   writeFileSync(destPath, Buffer.from(await resp.arrayBuffer()));
@@ -366,7 +371,8 @@ async function ensureOsIso(
 
   const sumsPath = join(cacheDir, 'SHA256SUMS');
   try {
-    await download(UBUNTU_SHA256SUMS_URL, sumsPath);
+    if (options.signal) await download(UBUNTU_SHA256SUMS_URL, sumsPath, options.signal);
+    else await download(UBUNTU_SHA256SUMS_URL, sumsPath);
   } catch (err) {
     return {
       ok: false,
@@ -392,7 +398,8 @@ async function ensureOsIso(
 
   console.warn(`[vm-build] 下载 ${UBUNTU_ISO_URL}（约 2.6GB，无进度条，请耐心等待）`);
   try {
-    await download(UBUNTU_ISO_URL, isoPath);
+    if (options.signal) await download(UBUNTU_ISO_URL, isoPath, options.signal);
+    else await download(UBUNTU_ISO_URL, isoPath);
   } catch (err) {
     rmSync(isoPath, { force: true });
     return {
@@ -449,22 +456,41 @@ export async function vmTemplateBuild(
     return { ok: false, error: `配方 "${recipe.id}" 不是 VM 配方（base: ${recipe.base ?? '?'}）` };
   }
 
-  const exec = options.exec ?? defaultBuildExec;
+  type BuildExecFn = (argv: string[], timeoutMs: number, signal?: AbortSignal) => Promise<VmExecResult>;
+  const baseExec = (options.exec ?? defaultBuildExec) as BuildExecFn;
+  const signal = options.signal;
+  const report = options.onProgress ?? (() => {});
+  const throwIfAborted = (): void => {
+    if (signal?.aborted) {
+      const err = new Error('aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
+  };
+  const exec: VmExec = (argv, timeoutMs) =>
+    signal ? baseExec(argv, timeoutMs, signal) : baseExec(argv, timeoutMs);
   const now = options.now ?? (() => Date.now());
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
+  report('检测 VMware 环境');
+  throwIfAborted();
   const vmwareError = await ensureVmwareAvailable(exec);
   if (vmwareError) return { ok: false, error: vmwareError };
+  throwIfAborted();
 
   // 密钥对（公钥进 seed，私钥路径落模板条目）
+  report('准备 SSH 密钥对');
   const keyMaterial = await ensureKeyMaterial(exec, {
     keysDir: options.keysDir ?? join(getZhiShiDataDir(), 'keys'),
   });
   if (!keyMaterial.ok) return { ok: false, error: keyMaterial.error };
+  throwIfAborted();
 
   // 1. ISO 就位
+  report('准备 Ubuntu ISO（可能下载约 2.6GB）');
   const isoReady = await ensureOsIso(input.isoPath, options);
   if (!isoReady.ok) return { ok: false, error: isoReady.error };
+  throwIfAborted();
 
   // 2. 模板目录（已存在模板 = 冲突，不覆盖——快照可能是别人的依靠）
   const templatesRoot = options.templatesRoot ?? join(getZhiShiDataDir(), 'vm-templates');
@@ -488,6 +514,7 @@ export async function vmTemplateBuild(
   }));
 
   // 4. 建盘 + vmx
+  report('生成 autoinstall seed · 创建虚拟磁盘与 vmx');
   const diskGb = input.diskGb ?? DEFAULT_DISK_GB;
   const diskPath = join(templateDir, 'disk.vmdk');
   const vdResult = await exec(
@@ -510,6 +537,8 @@ export async function vmTemplateBuild(
   }));
 
   // 5. 启动（失败重试一次——实测挂起态残留首发「未知错误」）
+  throwIfAborted();
+  report('启动 VM 自动安装');
   let startResult = await exec(['vmrun', ...buildVmrunStartArgs(vmx)], VMRUN_START_TIMEOUT_MS);
   if (startResult.exitCode !== 0 || startResult.error) {
     startResult = await exec(['vmrun', ...buildVmrunStartArgs(vmx)], VMRUN_START_TIMEOUT_MS);
@@ -524,8 +553,12 @@ export async function vmTemplateBuild(
 
   // 6. 等装完：Tools 上报 IP → ssh probe 通，总 deadline 45 分钟
   const installDeadline = now() + (options.installDeadlineMs ?? INSTALL_DEADLINE_MS);
+  const waitStart = now();
   let address: string | undefined;
+  report('等待自动安装完成与 SSH 就绪（实机通常 20-40 分钟）', 'elapsed=0s');
   for (;;) {
+    throwIfAborted();
+    report('等待自动安装完成与 SSH 就绪（实机通常 20-40 分钟）', `elapsed=${Math.round((now() - waitStart) / 1000)}s`);
     const ipResult = await exec(['vmrun', ...buildVmrunGetIpArgs(vmx)], VMRUN_GET_IP_TIMEOUT_MS);
     if (ipResult.exitCode === 0 && !ipResult.error) {
       const ip = parseGuestIp(ipResult.stdout);
@@ -554,6 +587,8 @@ export async function vmTemplateBuild(
   const researcherTarget: SshTarget = { user: RESEARCH_USER, address, keyPath: keyMaterial.keyPath };
 
   // 7. 配方 setup.sh（researcher NOPASSWD sudo 已由 autoinstall 配好）
+  throwIfAborted();
+  report('执行配方 setup.sh');
   if (existsSync(join(recipe.dir, 'setup.sh'))) {
     const scpResult = await exec(
       buildScpArgs(join(recipe.dir, 'setup.sh'), researcherTarget, '/tmp/zhishi-setup.sh'),
@@ -575,10 +610,14 @@ export async function vmTemplateBuild(
   }
 
   // 7.5 配方工具自检：缺工具不定型（不做快照、报错，避免固化坏现场）
+  throwIfAborted();
+  report('配方工具自检');
   const toolCheck = await runGuestToolCheck(exec, researcherTarget, recipe);
   if (!toolCheck.ok) return toolCheck;
 
   // 8. 定型：关机 → 等退出运行列表 → 快照
+  throwIfAborted();
+  report('关机并创建模板快照');
   await exec(buildSshExecArgs(researcherTarget, buildGuestPoweroffCommand()), SSH_PROBE_TIMEOUT_MS)
     .catch(() => undefined); // poweroff 会断连，失败无所谓
   if (!(await waitUntilStopped(exec, vmx, POWEROFF_WAIT_MS, now, sleep))) {

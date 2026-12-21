@@ -26,6 +26,35 @@ export function ReportResultModal(): React.JSX.Element | null {
               </div>
             </div>
           ))}
+          {report.data.findings && report.data.findings.length > 0 && (
+            <div style={{ marginTop: 10 }}>
+              <div className="sr-label" style={{ marginBottom: 4 }}>
+                漏洞清单（{report.data.findings.length}）· 严重度分布：
+                {(() => {
+                  const counts = new Map<string, number>();
+                  for (const f of report.data.findings!) {
+                    const k = f.severity ?? '未评定';
+                    counts.set(k, (counts.get(k) ?? 0) + 1);
+                  }
+                  return [...counts.entries()].map(([k, v]) => `${k}×${v}`).join(' · ');
+                })()}
+              </div>
+              {report.data.findings.map((f) => (
+                <div className="set-row" key={f.id} style={{ padding: '4px 0' }}>
+                  <div>
+                    <div className="sr-label">
+                      <span className="mono">{f.id}</span> {f.title}
+                    </div>
+                    <div className="sr-desc">
+                      {f.severity ?? '未评定'}
+                      {typeof f.cvss === 'number' ? ` · CVSS ${f.cvss.toFixed(1)}` : ''}
+                      {' · '}{f.status} · 证据 {f.evidenceCount}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
           {report.downloadUrl && (
             <div className="m-note">
               <a className="btn primary" href={report.downloadUrl} target="_blank" rel="noreferrer" download>

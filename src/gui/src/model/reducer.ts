@@ -233,6 +233,8 @@ export interface ReduceResult {
   session: SessionState;
   /** chat:init 携带的 agentDir（工作区）——environment/select 需要。 */
   workspace?: string;
+  /** chat:init 携带的当前 loop 线 id（多标签会话用）。 */
+  lineSessionId?: string;
   /** 需要 UI toast 的提示（steering 入队等）。 */
   toast?: string;
   /**
@@ -307,9 +309,11 @@ export function reduceSseEvent(session: SessionState, input: SseInput): ReduceRe
           ? s.streamingTurnId
           : null;
       const workspace = str(p.agentDir);
+      const lineSessionId = str(p.sessionId);
       return {
         session: s,
         workspace,
+        ...(lineSessionId ? { lineSessionId } : {}),
         // 1.3.2 ①：决策登记表 reset——重连后服务端会重放全部 pending 决策
         // （含去重），先清掉已 resolved 的本地残影，再由 replay 重建。
         decisionRequest: { type: 'reset' },

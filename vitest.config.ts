@@ -25,7 +25,7 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text-summary', 'html', 'json-summary'],
       include: ['src/**'],
-      exclude: ['src/**/*.test.ts', 'src/**/__tests__/**', 'src/test/**'],
+      exclude: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'src/**/__tests__/**', 'src/test/**'],
     },
     projects: [
       {
@@ -51,6 +51,15 @@ export default defineConfig({
           hookTimeout: 10_000,
           pool: 'forks',
           // parallel (vitest default) — no singleFork
+        },
+      },
+      {
+        test: {
+          name: 'gui-dom',
+          environment: 'jsdom',
+          include: ['src/gui/**/*.test.tsx'],
+          testTimeout: 15_000,
+          pool: 'forks',
         },
       },
       {

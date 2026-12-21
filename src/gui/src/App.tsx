@@ -10,7 +10,7 @@
  * shell 层：main（menubar + MainArea + 底区）+ SidePane + 分割条。
  */
 
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import type React from 'react';
 
 import { useSse } from './hooks/useSse';
@@ -22,6 +22,7 @@ import { Drawer } from './components/Drawer';
 import { InputArea } from './components/InputArea';
 import { StatusBar } from './components/StatusBar';
 import { Menubar } from './components/Menubar';
+import { SessionTabs } from './components/SessionTabs';
 import { SidePane } from './components/SidePane';
 import { GatePage } from './components/GatePage';
 import { CommandPalette } from './components/CommandPalette';
@@ -35,9 +36,9 @@ import { BoundaryModal } from './components/BoundaryModal';
 import { DecisionModal } from './components/DecisionModal';
 import { AutoRunCard } from './components/AutoRunCard';
 import { QueuePanel } from './components/QueuePanel';
-import { SettingsPage } from './components/SettingsPage';
-import { AttachView } from './components/AttachView';
-import { HistoryPanel } from './components/HistoryPanel';
+const SettingsPage = lazy(() => import('./components/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const AttachView = lazy(() => import('./components/AttachView').then((m) => ({ default: m.AttachView })));
+const HistoryPanel = lazy(() => import('./components/HistoryPanel').then((m) => ({ default: m.HistoryPanel })));
 import { AutoRunStream } from './components/AutoRunStream';
 import { Toast } from './components/Toast';
 import { ReportResultModal } from './components/ReportResultModal';
@@ -76,24 +77,27 @@ export function App(): React.JSX.Element {
           会话流获得原侧栏宽度；环境管理的唯一落位 = 正门（GatePage）。 */}
       <main className="main">
         <Menubar />
-        {page === 'settings' ? (
-          <SettingsPage />
-        ) : page === 'attach' ? (
-          <AttachView />
-        ) : page === 'history' ? (
-          <HistoryPanel />
-        ) : page === 'gate' ? (
-          <GatePage />
-        ) : (
-          <>
-            <MainArea />
-            <AutoRunCard />
-            <div className="bottom-area">
-              <StatusBar />
-              <InputArea />
-            </div>
-          </>
-        )}
+        <SessionTabs />
+        <Suspense fallback={<div className="m-note" style={{ padding: 16 }}>加载中…</div>}>
+          {page === 'settings' ? (
+            <SettingsPage />
+          ) : page === 'attach' ? (
+            <AttachView />
+          ) : page === 'history' ? (
+            <HistoryPanel />
+          ) : page === 'gate' ? (
+            <GatePage />
+          ) : (
+            <>
+              <MainArea />
+              <AutoRunCard />
+              <div className="bottom-area">
+                <StatusBar />
+                <InputArea />
+              </div>
+            </>
+          )}
+        </Suspense>
       </main>
       {/* V4-S1：右侧检查面板（页签容器，V4-S2 四页签全量）——main 的同辈
           flex 成员，四页签路由与 page 分支互不干涉；分割条在 SidePane 内部

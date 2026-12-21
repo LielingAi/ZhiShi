@@ -16,10 +16,9 @@
  * 2. **不广播 SSE**：`task:*` 事件从来没有在 Node 侧注册过（GUI 已删，唯一
  *    消费者没了），而 `sse.ts` 对未注册事件是"fail closed + 一次性告警"
  *    （`sse-whitelist-crosscheck.unit.test.ts` 会把未注册事件变成红灯）。
- *    需要"界面刷新"的路径（TUI）自己拉取，不靠广播。
- * 3. **S4 才有的东西不假装有**：调度器 bounce / 武装 / cron 表达式校验都要
- *    等 Node 侧调度器落地（S4），这里只写 `TODO(S4)`。桌面通知同理——GUI 删了
- *    之后 Node 侧没有通知器，Rust 的 `dispatch_notification` 无对应实现。
+ *    需要"界面刷新"的路径（GUI/TUI）自己拉取，不靠广播。
+ * 3. **调度器协作经叶子钩子**：排期形状变更后经 `hooks.ts::requestSchedulerBounce`
+ *    通知调度器 disarm + re-arm（避免 ops → scheduler 循环依赖）。
  */
 
 import { randomUUID } from 'node:crypto';
@@ -31,6 +30,7 @@ import { writeFileAtomic } from 'zhishi-loop-core/file-lock';
 import { recordTrustTransition } from 'zhishi-memory-core/trust';
 import { validateCronExpression } from './cron';
 import { dependencyGraphError } from './dep-graph';
+import { requestSchedulerBounce } from './hooks';
 import {
   assertSafeTaskId,
   buildTaskDocs,
@@ -566,12 +566,10 @@ export async function taskUpdate(
       // Rust 在排期形状变化时 disarm + re-arm（bounce），让新的
       // interval/cron/dispatchAt 立刻生效 —— 旧的 sleep target 是按老排期算的，
       // 不打断就要按旧节律再等一轮。
-      //
-      // S4 已在 `scheduler.ts` 提供 `TaskScheduler.bounce()`，但这里**还不能调**：
-      // ops 是 scheduler 的下游（scheduler 用 ops 的状态迁移），静态引用会成环
-      // （depcruise no-circular）。接线要等 S5 用一个叶子 hook 模块
-      // （`setBounceHook`）双向解耦，或在 admin 的写路由里显式调 bounce。
-      console.log(`[task-ops] 排期形状已变 id=${id}（S5 待接线：TaskScheduler.bounce）`);
+      const bounced = await requestSchedulerBounce(id);
+      if (!bounced) {
+        console.log(`[task-ops] 排期形状已变 id=${id}（未注册调度器 bounce 钩子）`);
+      }
     }
     return { ok: true, task: { ...updated, docs: buildTaskDocs(store, updated.id) } };
   });
@@ -695,7 +693,7 @@ function applyModeTransitionHygiene(task: Task): void {
   task.dispatchAt = undefined;
 }
 
-/** 排期形状是否变化（决定要不要 TODO(S4) 的调度器 bounce）。 */
+/** 排期形状是否变化（决定是否请求调度器 bounce）。 */
 function hasScheduleShapeChanged(before: Task, after: Task): boolean {
   return (
     before.executionMode !== after.executionMode ||

@@ -1,5 +1,8 @@
 # 安全研究员专属智能体 —— 技术方案（对照 ZhiShi 代码库）
 
+> **历史文档说明（2.4.x 校正）**：文中“GUI 已删除 / 无窗口宿主 / TUI 唯一交互面”等描述属于 2.1–2.4.0 前的历史阶段；2.4 起桌面 GUI 已恢复（`src/gui/` + Tauri 主窗口），当前形态见 README / CLAUDE.md。
+
+
 > 状态：**定稿**（2026-08-15）。上游文档：`docs/security_researcher_product_plan.md`（产品方案，定稿）；逐条决策原文：`docs/security_researcher_agent_design.md`（对齐记录，D1–D31）。
 > 本文档把产品方案的每个构件映射到 u-disk 代码库的具体文件与机制，标出「现成 / 扩展 / 净新增 / 决策点」。
 

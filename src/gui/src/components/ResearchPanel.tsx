@@ -24,7 +24,8 @@ import {
   type ArchiveEntity,
   type ArchiveThread,
 } from '../model/archive';
-import { buildArchiveBrief, type ArchiveBriefItem } from '../model/archive-brief';
+import { buildArchiveBrief, briefMarkdown, type ArchiveBriefItem } from '../model/archive-brief';
+import { archiveTimeline } from '../model/archive';
 import { useGuiStore } from '../store/useGuiStore';
 
 function statusChip(e: ArchiveEntity): React.JSX.Element | null {
@@ -233,12 +234,14 @@ export function ResearchPanel(): React.JSX.Element {
   const [reason, setReason] = useState('');
   const [collapsedThreads, setCollapsedThreads] = useState<Record<string, boolean>>({});
   const [orphanOpen, setOrphanOpen] = useState(true);
+  const [showTimeline, setShowTimeline] = useState(false);
 
   const openQuestions = archiveOpenQuestions(archive);
   const threads = archiveThreads(archive);
   const orphans = archiveOrphans(archive);
   const orphanCount = orphans.evidence.length + orphans.findings.length;
   const brief = archive ? buildArchiveBrief(archive) : null;
+  const timeline = archive ? archiveTimeline(archive) : [];
   const renderBriefItem = (b: ArchiveBriefItem) => (
     <div className="arc-row" key={`brief-${b.id}`}>
       <div className="arc-row-main" onClick={() => setHighlight(highlightId === b.id ? null : b.id)}>
@@ -310,8 +313,55 @@ export function ResearchPanel(): React.JSX.Element {
       <div className="arc-head">
         <span className="arc-head-title">研究档案</span>
         <span className="arc-head-sub">每轮注回模型 · 点行纠正 · 点锚跳流</span>
+        <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+          <button className="btn small" onClick={() => setShowTimeline((v) => !v)}>
+            {showTimeline ? '隐藏时间线' : '时间线'}
+          </button>
+          {brief && (
+            <button
+              className="btn small"
+              title="导出研究简报 Markdown（靠得住 / 还缺什么 / 已排除的路）"
+              onClick={() => {
+                const blob = new Blob([briefMarkdown(brief)], { type: 'text/markdown;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'archive-brief.md';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 10_000);
+              }}
+            >
+              导出简报
+            </button>
+          )}
+        </span>
       </div>
       <div className="arc-scroll">
+        {showTimeline && (
+          <div className="arc-section">
+            <div className="arc-section-head">
+              <span className="arc-section-title">
+                档案时间线
+                <span className="arc-count">{timeline.length}</span>
+              </span>
+              <span className="m-sub">实体创建/更新 + 纠正记录（倒序）</span>
+            </div>
+            <div className="arc-section-body">
+              {timeline.slice(0, 60).map((item, idx) => (
+                <div className="arc-row" key={`${item.kind}-${item.id}-${item.at}-${idx}`}>
+                  <div className="arc-row-main" onClick={() => setHighlight(highlightId === item.id ? null : item.id)}>
+                    <span className="arc-id">{item.at ? item.at.slice(0, 19).replace('T', ' ') : '—'}</span>
+                    <span className="arc-kind">{item.label}</span>
+                    <span className="arc-id">{item.id}</span>
+                    <span className="arc-text">{item.text}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         {brief && brief.solid.length + brief.gaps.length + brief.closed.length > 0 && (
           <div className="arc-section">
             <div className="arc-section-head">

@@ -113,6 +113,10 @@ export interface EngineInstallOptions {
   exec?: EngineExec;
   download?: InstallerDownload;
   launch?: InstallerLaunch;
+  /** 长任务进度回调（作业化 API 用）。 */
+  onProgress?: (stage: string, detail?: string) => void;
+  /** 取消信号：中止子进程并让流程尽早退出。 */
+  signal?: AbortSignal;
   /** 测试注入：默认 process.platform。 */
   platform?: NodeJS.Platform;
   /** 测试注入：安装包下载目录，默认 ~/.zhishi/downloads/。 */
@@ -190,12 +194,12 @@ export function nonWindowsGuidance(engine: InstallableEngineKind, platform: Node
 // I/O — 默认 download / launch（exec 复用 engines.ts 的 defaultEngineExec）
 // ---------------------------------------------------------------------------
 
-export type InstallerDownload = (url: string, destPath: string) => Promise<void>;
+export type InstallerDownload = (url: string, destPath: string, signal?: AbortSignal) => Promise<void>;
 
 /** 默认下载实现：undici fetch（与 vm-adopt 的 defaultPlinkDownload 同一网络栈）。 */
-async function defaultInstallerDownload(url: string, destPath: string): Promise<void> {
+async function defaultInstallerDownload(url: string, destPath: string, signal?: AbortSignal): Promise<void> {
   const { fetch } = await import('undici');
-  const resp = await fetch(url, { redirect: 'follow' });
+  const resp = await fetch(url, { redirect: 'follow', signal });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   const { writeFileSync: write, mkdirSync: mkdir } = await import('node:fs');
   const { dirname: dir } = await import('node:path');
@@ -239,12 +243,25 @@ export async function installEngine(
   engine: InstallableEngineKind,
   opts: EngineInstallOptions = {},
 ): Promise<EnvResult<EngineInstallOutcome>> {
-  const exec = opts.exec ?? defaultEngineExec;
+  const baseExec = opts.exec ?? defaultEngineExec;
+  const signal = opts.signal;
+  const report = opts.onProgress ?? (() => {});
+  const throwIfAborted = (): void => {
+    if (signal?.aborted) {
+      const err = new Error('aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
+  };
+  const exec: EngineExec = (argv, timeoutMs) =>
+    signal ? baseExec(argv, timeoutMs, signal) : baseExec(argv, timeoutMs);
   const platform = opts.platform ?? process.platform;
 
   // 1. 探测：已可用直接短路。探测本身失败（超时 / ENOENT）按「缺失」处理。
   const spec = ENGINE_SPECS.find((s) => s.kind === engine);
   if (!spec) return { ok: false, error: `未知引擎 "${engine}"（支持 docker | hyperv）` };
+  report(`探测 ${engine}`);
+  throwIfAborted();
   try {
     const probe = await exec(spec.argv, ENGINE_PROBE_TIMEOUT_MS);
     if (parseEngineProbeResult(spec, probe).available) {
@@ -264,7 +281,9 @@ export async function installEngine(
     return { ok: false, error: `当前平台不支持自动安装 ${engine}。${nonWindowsGuidance(engine, platform)}` };
   }
 
-  return engine === 'docker' ? installDocker(exec, opts) : installHyperV(exec);
+  throwIfAborted();
+  report(`开始安装 ${engine}`);
+  return engine === 'docker' ? installDocker(exec, opts) : installHyperV(exec, opts);
 }
 
 async function installDocker(
@@ -273,6 +292,7 @@ async function installDocker(
 ): Promise<EnvResult<EngineInstallOutcome>> {
   const download = opts.download ?? defaultInstallerDownload;
   const launch = opts.launch ?? defaultInstallerLaunch;
+  const report = opts.onProgress ?? (() => {});
   const dest = join(opts.downloadsDir ?? join(getZhiShiDataDir(), 'downloads'), DOCKER_INSTALLER_FILENAME);
 
   // WSL2 前置检查：结果只作提示附带，不阻断（安装器自己会引导启用）。
@@ -288,7 +308,9 @@ async function installDocker(
     : '提示：未检测到可用的 WSL2，Docker Desktop 安装器会引导启用。';
 
   try {
-    await download(DOCKER_DESKTOP_URL, dest);
+    report('下载 Docker Desktop 安装包');
+    if (opts.signal) await download(DOCKER_DESKTOP_URL, dest, opts.signal);
+    else await download(DOCKER_DESKTOP_URL, dest);
   } catch (err) {
     return {
       ok: false,
@@ -299,6 +321,7 @@ async function installDocker(
   }
 
   // D-T2：只信 Docker Inc 的 Authenticode 签名；验不过即删，绝不启动。
+  report('校验 Docker Desktop 安装包 Authenticode 签名');
   const verify = await exec(buildDockerVerifyArgs(dest), VERIFY_TIMEOUT_MS);
   if (verify.exitCode !== 0 || verify.error || !parseDockerSignature(verify.stdout)) {
     try {
@@ -331,7 +354,12 @@ async function installDocker(
   };
 }
 
-async function installHyperV(exec: EngineExec): Promise<EnvResult<EngineInstallOutcome>> {
+async function installHyperV(
+  exec: EngineExec,
+  opts: EngineInstallOptions = {},
+): Promise<EnvResult<EngineInstallOutcome>> {
+  const report = opts.onProgress ?? (() => {});
+  report('检查管理员权限');
   // dism 改系统功能必须 elevated；非管理员给人明确的下一步，不硬跑。
   const elevated = await exec(buildElevatedCheckArgs(), ENGINE_PROBE_TIMEOUT_MS);
   if (elevated.exitCode !== 0 || elevated.error || !parseElevatedResult(elevated.stdout)) {
@@ -341,6 +369,7 @@ async function installHyperV(exec: EngineExec): Promise<EnvResult<EngineInstallO
     };
   }
 
+  report('启用 Hyper-V 功能（dism /norestart）');
   const dism = await exec(buildDismEnableHyperVArgs(), DISM_TIMEOUT_MS);
   if (dism.exitCode !== 0 || dism.error) {
     const detail = dism.error ?? dism.stderr.trim().split('\n')[0] ?? `exit ${dism.exitCode}`;
@@ -396,7 +425,18 @@ export async function installLocalToolchain(
   kind: LocalToolchainKind,
   opts: EngineInstallOptions = {},
 ): Promise<EnvResult<LocalToolchainInstallOutcome>> {
-  const exec = opts.exec ?? defaultEngineExec;
+  const baseExec = opts.exec ?? defaultEngineExec;
+  const signal = opts.signal;
+  const report = opts.onProgress ?? (() => {});
+  const throwIfAborted = (): void => {
+    if (signal?.aborted) {
+      const err = new Error('aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
+  };
+  const exec: EngineExec = (argv, timeoutMs) =>
+    signal ? baseExec(argv, timeoutMs, signal) : baseExec(argv, timeoutMs);
   const platform = opts.platform ?? process.platform;
   const spec = LOCAL_TOOLCHAIN_INSTALLERS.find((s) => s.kind === kind);
   if (!spec) {
@@ -448,6 +488,8 @@ export async function installLocalToolchain(
   }
 
   // 5. winget install（官方源；--exact 防模糊匹配，验签由 winget 源协议保证）。
+  throwIfAborted();
+  report(`winget 安装 ${spec.name}（约需数分钟）`);
   const install = await exec(buildWingetInstallArgs(spec.wingetId), WINGET_INSTALL_TIMEOUT_MS);
   if (install.exitCode !== 0 || install.error) {
     const detail =

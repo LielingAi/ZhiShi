@@ -150,6 +150,8 @@ export interface CronExecuteResult {
  * 全部是可选的，生产路径不传 = 行为与抽取前一致。
  */
 export interface CronExecuteDeps {
+  /** 外部取消信号（调度器超时或人工停止）：透传给 invokePiSession。 */
+  signal?: AbortSignal;
   /** sidecar 启动工作区（缺省 `getPiAgentState().agentDir`）。 */
   getAgentDir?: () => string;
   createSession?: (agentDir: string, snapshot?: Partial<SessionMetadata>) => Promise<SessionMetadata>;
@@ -225,6 +227,9 @@ export async function runCronExecuteSync(
   // 整段包在派发锁里：同一 sidecar 内两个 tick 不能交错（共享的是当前会话状态、
   // cronTaskContext、interactionScenario）。PRD 0.2.4 §3.6（交叉评审 B7）。
   return withCronDispatchLock(async () => {
+    if (deps.signal?.aborted) {
+      return { status: 408, body: { success: false, error: 'cron execution aborted' } };
+    }
     const agentDir = (deps.getAgentDir ?? (() => getPiAgentState().agentDir))();
     // S5：本 tick 的工作区意图。蒸馏弧 / agent 快照 / 新会话归属 / research_log
     // 锚点全部跟着它走，而不是跟着 sidecar 的启动工作区。
@@ -531,6 +536,7 @@ export async function runCronExecuteSync(
             aiCanExit: aiCanExit ?? false,
           },
           timeoutMs: 3600000,
+          ...(deps.signal ? { signal: deps.signal } : {}),
           // S5：research_log 事件归属锚也必须是任务工作区。缺这个参数，headless
           // 线会落到引擎自己的 agentDir（对 cron 就是 sidecar 启动工作区），
           // 于是 A 工程任务的研究档案被戳到 B 工程名下 —— 报告导出/空转检测

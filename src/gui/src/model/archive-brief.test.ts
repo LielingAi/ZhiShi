@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { applyArchiveChanged, type ArchiveSnapshot } from './archive';
-import { buildArchiveBrief } from './archive-brief';
+import { briefMarkdown, buildArchiveBrief } from './archive-brief';
+import { archiveTimeline } from './archive';
 
 function snap(): ArchiveSnapshot {
   return {
@@ -68,3 +69,28 @@ describe('2.2.1 研究简报（GUI 同口径派生）', () => {
     });
   });
 });
+
+
+describe('2.4.2 档案时间线 + 简报导出', () => {
+  it('archiveTimeline 倒序合并实体与纠正记录', () => {
+    const s = snap();
+    s.entities[0]!.createdAt = '2026-01-01T00:00:00Z';
+    s.entities[0]!.updatedAt = '2026-01-02T00:00:00Z';
+    s.corrections[0]!.createdAt = '2026-01-03T00:00:00Z';
+    const tl = archiveTimeline(s);
+    expect(tl[0]!.kind).toBe('correction');
+    expect(tl[0]!.id).toBe('H#2');
+    expect(tl.some((i) => i.label === '假设·创建')).toBe(true);
+  });
+  it('briefMarkdown 分节输出且省略空节', () => {
+    const md = briefMarkdown({ solid: [], gaps: [boot()], closed: [] });
+    expect(md).toContain('# 研究简报');
+    expect(md).toContain('## 还缺什么');
+    expect(md).not.toContain('## 靠得住的结论');
+    expect(md).toContain('Q#1：是否存在 ASLR？（未决问题）');
+  });
+});
+
+function boot() {
+  return { id: 'Q#1', kind: 'question', text: '是否存在 ASLR？', status: 'open', support: 0, against: 0, reason: '未决问题' };
+}

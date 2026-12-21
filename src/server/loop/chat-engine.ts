@@ -1716,7 +1716,7 @@ export async function invokePiSession(
   input: PiSendInput,
   // S6：`workspace` = 本 invoke 的工作区（环境锚解析用）。缺省/空串回落引擎
   // agentDir，所以老的调用点（auto-run / 决策注入 / 交互）无需改动。
-  options: { loopSessionId?: string; scenario?: InteractionScenario; timeoutMs?: number; envKey?: string; workspaceAnchor?: string; workspace?: string } = {},
+  options: { loopSessionId?: string; scenario?: InteractionScenario; timeoutMs?: number; signal?: AbortSignal; envKey?: string; workspaceAnchor?: string; workspace?: string } = {},
 ): Promise<{ text: string; error?: string; loopSessionId: string }> {
   return getActiveEngine().invokePiSession(input, options);
 }

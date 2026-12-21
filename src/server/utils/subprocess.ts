@@ -69,6 +69,8 @@ export interface SpawnOptions {
   stderr?: 'pipe' | 'ignore' | 'inherit';
   windowsHide?: boolean;
   detached?: boolean;
+  /** Optional abort signal: killing the child when aborted. */
+  signal?: AbortSignal;
 }
 
 const IS_WINDOWS = process.platform === 'win32';
@@ -208,11 +210,27 @@ export function spawn(argv: string[], options: SpawnOptions = {}): SubprocessHan
     if (options.windowsHide === undefined) nodeOpts.windowsHide = true;
     const comspec = process.env.comspec || 'cmd.exe';
     const child = nodeSpawn(comspec, ['/d', '/s', '/c', `"${cmdLine}"`], nodeOpts);
+    wireAbortSignal(child, options.signal);
     return wrapChildProcess(child);
   }
 
   const child = nodeSpawn(cmd, args, nodeOpts);
+  wireAbortSignal(child, options.signal);
   return wrapChildProcess(child);
+}
+
+function wireAbortSignal(child: ChildProcess, signal?: AbortSignal): void {
+  if (!signal) return;
+  const onAbort = (): void => {
+    try {
+      child.kill();
+    } catch {
+      /* ignore */
+    }
+  };
+  if (signal.aborted) onAbort();
+  else signal.addEventListener('abort', onAbort, { once: true });
+  child.once('close', () => signal.removeEventListener('abort', onAbort));
 }
 
 function wrapStdin(w: Writable | null): SubprocessStdin | null {

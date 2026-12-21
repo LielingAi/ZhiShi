@@ -1168,3 +1168,33 @@ pub fn get_sidecar_port(
     let port = raw.trim().parse::<u16>().ok();
     port
 }
+
+/// 2.4.x 多窗口：为独立会话新建一个 Tauri WebView 窗口（前端检测 window label 后
+/// 调 /sessions/new 绑定自己的 loop 线，并用 sessionId 全链路寻址）。
+#[tauri::command]
+pub fn get_window_label(window: tauri::Window) -> String {
+    window.label().to_string()
+}
+
+#[tauri::command]
+pub fn open_session_window(app: tauri::AppHandle) -> Result<String, String> {
+    let seq = app.webview_windows().len() + 1;
+    let label = format!("session-{}-{}", std::process::id(), seq);
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.set_focus();
+        return Ok(label);
+    }
+    let win = tauri::WebviewWindowBuilder::new(
+        &app,
+        &label,
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("ZhiShi")
+    .inner_size(1280.0, 840.0)
+    .min_inner_size(980.0, 620.0)
+    .center()
+    .build()
+    .map_err(|e| e.to_string())?;
+    let _ = win.set_focus();
+    Ok(label)
+}

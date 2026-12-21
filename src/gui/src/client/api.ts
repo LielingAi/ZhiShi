@@ -330,6 +330,46 @@ export function environmentImageRemove(
   return client.adminPost('environment/image-remove', { id });
 }
 
+export interface EnvironmentJobLogEntry {
+  at: number;
+  stage: string;
+  detail?: string;
+  level: 'info' | 'error';
+}
+
+export interface EnvironmentJob {
+  id: string;
+  kind: 'build' | 'install';
+  status: 'running' | 'done' | 'error' | 'cancelled';
+  createdAt: number;
+  finishedAt?: number;
+  stage: string;
+  logs: EnvironmentJobLogEntry[];
+  result?: unknown;
+  error?: string;
+}
+
+export function environmentJobStart(
+  client: GuiSidecarClient,
+  body: ({ kind: 'build' } & Record<string, unknown>) | ({ kind: 'install' } & Record<string, unknown>),
+): Promise<{ success: boolean; error?: string; data?: { job?: EnvironmentJob } }> {
+  return client.adminPost('environment/job/start', body);
+}
+
+export function environmentJobStatus(
+  client: GuiSidecarClient,
+  id: string,
+): Promise<{ success: boolean; error?: string; data?: { job?: EnvironmentJob } }> {
+  return client.adminPost('environment/job/status', { id });
+}
+
+export function environmentJobCancel(
+  client: GuiSidecarClient,
+  id: string,
+): Promise<{ success: boolean; error?: string; data?: { job?: EnvironmentJob } }> {
+  return client.adminPost('environment/job/cancel', { id });
+}
+
 export function environmentExtractFile(
   client: GuiSidecarClient,
   input: { id: string; envPath: string },
@@ -578,7 +618,8 @@ export interface QueueStatusItem {
 export function fetchQueueStatus(
   client: GuiSidecarClient,
 ): Promise<{ success: boolean; queue?: QueueStatusItem[] }> {
-  return client.getJson<{ success: boolean; queue?: QueueStatusItem[] }>('/chat/queue/status');
+  const q = client.lineSessionId ? `?sessionId=${encodeURIComponent(client.lineSessionId)}` : '';
+  return client.getJson<{ success: boolean; queue?: QueueStatusItem[] }>(`/chat/queue/status${q}`);
 }
 
 export function cancelQueueItem(
@@ -591,6 +632,15 @@ export function cancelQueueItem(
   );
 }
 
+export interface ReportFindingSummary {
+  id: string;
+  title: string;
+  status: string;
+  evidenceCount: number;
+  severity?: string;
+  cvss?: number;
+}
+
 export interface ReportExportData {
   reportDir?: string;
   archivePath?: string;
@@ -599,6 +649,7 @@ export interface ReportExportData {
   evidenceCount?: number;
   artifactHash?: string;
   degraded?: string[];
+  findings?: ReportFindingSummary[];
 }
 
 export function reportExport(
@@ -1642,6 +1693,30 @@ export interface AgentShowData {
     runtimeConfig?: Record<string, unknown> | null;
   };
   channelCount?: number;
+}
+
+export interface AgentAddInput {
+  id: string;
+  name?: string;
+  workspacePath: string;
+  enabled?: boolean;
+  providerId?: string;
+  model?: string;
+  permissionMode?: string;
+}
+
+export function agentAdd(
+  client: GuiSidecarClient,
+  input: AgentAddInput,
+): Promise<{ success: boolean; error?: string; data?: { agent?: AgentSummary } }> {
+  return client.adminPost('agent/add', input);
+}
+
+export function agentRemove(
+  client: GuiSidecarClient,
+  id: string,
+): Promise<{ success: boolean; error?: string }> {
+  return client.adminPost('agent/remove', { id });
 }
 
 export function agentList(

@@ -196,7 +196,7 @@ export interface EngineExecResult {
   error?: string;
 }
 
-export type EngineExec = (argv: string[], timeoutMs: number) => Promise<EngineExecResult>;
+export type EngineExec = (argv: string[], timeoutMs: number, signal?: AbortSignal) => Promise<EngineExecResult>;
 
 /**
  * Default exec: resolve the binary through the augmented PATH (GUI apps get
@@ -204,7 +204,7 @@ export type EngineExec = (argv: string[], timeoutMs: number) => Promise<EngineEx
  * capture stdout/stderr, kill on timeout. Never throws for non-zero exits;
  * throws only on spawn-level failure or timeout.
  */
-export async function defaultEngineExec(argv: string[], timeoutMs: number): Promise<EngineExecResult> {
+export async function defaultEngineExec(argv: string[], timeoutMs: number, signal?: AbortSignal): Promise<EngineExecResult> {
   // vmrun 特例：自定义安装路径（D:\vm 等）不进 PATH，注册表兜底解析
   const binary = argv[0] === 'vmrun' ? resolveVmrunBinary() : resolveCommand(argv[0]);
   const proc = spawnSubprocess([binary, ...argv.slice(1)], {
@@ -213,6 +213,7 @@ export async function defaultEngineExec(argv: string[], timeoutMs: number): Prom
     stdout: 'pipe',
     stderr: 'pipe',
     windowsHide: true,
+    signal,
   });
 
   const stdoutPromise = new Response(proc.stdout).text();

@@ -15,10 +15,10 @@ import type { DispatchExecutor } from './scheduler';
 /** 仅用于类型收窄（避免把 routes 的类型图静态拉进来）。 */
 type CronPayload = import('../cron/routes').CronExecutePayload;
 
-export const cronTurnExecutor: DispatchExecutor = async (task, dispatch) => {
+export const cronTurnExecutor: DispatchExecutor = async (task, dispatch, signal) => {
   const startedAt = Date.now();
   const { runCronExecuteSync } = await import('../cron/routes');
-  const result = await runCronExecuteSync({
+  const payload = {
     taskId: dispatch.taskId,
     // 注意：调度器给的 prompt 已经是完整首消息（`执行任务：…` / `/task-implement …`），
     // 路由会再包一层 <system-reminder><CRON_TASK>…，与旧 Rust 链路同形。
@@ -40,7 +40,8 @@ export const cronTurnExecutor: DispatchExecutor = async (task, dispatch) => {
     // 当同一件事：回落 sidecar 启动工作区 + warn），这样旧 Rust 调度器发的
     // payload 与新调度器发的在 wire 上同形。
     ...(dispatch.workspacePath ? { workspacePath: dispatch.workspacePath } : {}),
-  });
+  };
+  const result = await runCronExecuteSync(payload, signal ? { signal } : {});
 
   const durationMs = Date.now() - startedAt;
   const body = result.body;

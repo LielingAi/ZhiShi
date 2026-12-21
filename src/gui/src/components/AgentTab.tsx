@@ -22,6 +22,14 @@ export function AgentTab(): React.JSX.Element {
   const [permissionMode, setPermissionMode] = useState('');
   const [providerId, setProviderId] = useState('');
   const [err, setErr] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
+  const [newId, setNewId] = useState('');
+  const [newName, setNewName] = useState('');
+  const [newWorkspace, setNewWorkspace] = useState('');
+  const [newModel, setNewModel] = useState('');
+  const [newProvider, setNewProvider] = useState('');
+  const [newPerm, setNewPerm] = useState<'auto' | 'fullAgency'>('auto');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     const c = getGuiClient();
@@ -66,6 +74,62 @@ export function AgentTab(): React.JSX.Element {
       showToast(`✓ 工作区配置 ${a.name ?? a.id} 已${a.enabled ? '禁用' : '启用'}`);
       await reload();
       if (selected?.id === a.id) await open(a.id);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createAgent = async () => {
+    const c = getGuiClient();
+    if (!c) return;
+    if (!newId.trim() || !newWorkspace.trim()) {
+      setErr('id 与 workspacePath 必填');
+      return;
+    }
+    setBusy(true);
+    setErr('');
+    try {
+      const res = await api.agentAdd(c, {
+        id: newId.trim(),
+        ...(newName.trim() ? { name: newName.trim() } : {}),
+        workspacePath: newWorkspace.trim(),
+        ...(newModel.trim() ? { model: newModel.trim() } : {}),
+        ...(newProvider.trim() ? { providerId: newProvider.trim() } : {}),
+        permissionMode: newPerm,
+      });
+      if (!res.success) {
+        setErr(res.error ?? '创建失败');
+        return;
+      }
+      showToast(`✓ 工作区配置 ${newId.trim()} 已创建`);
+      setAddOpen(false);
+      setNewId('');
+      setNewName('');
+      setNewWorkspace('');
+      setNewModel('');
+      setNewProvider('');
+      setNewPerm('auto');
+      await reload();
+      await open(newId.trim());
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeAgent = async (id: string) => {
+    const c = getGuiClient();
+    if (!c) return;
+    setBusy(true);
+    try {
+      const res = await api.agentRemove(c, id);
+      if (!res.success) {
+        showToast(`删除工作区配置失败：${res.error ?? '未知错误'}`);
+        return;
+      }
+      showToast(`✓ 工作区配置 ${id} 已删除`);
+      setDeletingId(null);
+      if (selected?.id === id) setSelected(null);
+      await reload();
     } finally {
       setBusy(false);
     }
@@ -121,6 +185,7 @@ export function AgentTab(): React.JSX.Element {
             </div>
           </div>
           <div className="sr-control">
+            <button className="btn small primary" onClick={() => { setAddOpen(true); setErr(''); }}>＋ 新建配置</button>
             <button className="btn small" onClick={() => void reload()}>刷新</button>
           </div>
         </div>
@@ -148,6 +213,14 @@ export function AgentTab(): React.JSX.Element {
               <button className="btn small" disabled={busy} onClick={() => void toggle(a)}>
                 {a.enabled === false ? '启用' : '禁用'}
               </button>
+              {deletingId === a.id ? (
+                <>
+                  <button className="btn small danger" disabled={busy} onClick={() => void removeAgent(a.id)}>确认删除</button>
+                  <button className="btn small" onClick={() => setDeletingId(null)}>取消</button>
+                </>
+              ) : (
+                <button className="btn small danger" onClick={() => setDeletingId(a.id)}>删除</button>
+              )}
             </div>
           </div>
         ))}
@@ -193,6 +266,53 @@ export function AgentTab(): React.JSX.Element {
           {err && <div className="m-error">✗ {err}</div>}
           <div style={{ marginTop: 8 }}>
             <button className="btn small primary" disabled={busy} onClick={() => void saveFields()}>保存工作区配置</button>
+          </div>
+        </div>
+      )}
+      {addOpen && (
+        <div className="modal-backdrop open" onClick={() => setAddOpen(false)}>
+          <div className="modal" style={{ width: 'min(600px, 94vw)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="m-head">
+              <span className="m-title">新建工作区配置</span>
+              <span className="m-sub">agent/add · config.json agents[]</span>
+              <button className="m-close" onClick={() => setAddOpen(false)}>✕</button>
+            </div>
+            <div className="m-body">
+              <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ flex: 1 }}>
+                  <div className="f-label">id *（字母/数字/_/-）</div>
+                  <input className="f-input" aria-label="工作区配置 id" value={newId} onChange={(e) => setNewId(e.target.value)} placeholder="workspace-a" />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <div className="f-label">名称</div>
+                  <input className="f-input" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="默认同 id" />
+                </div>
+              </div>
+              <div className="f-label">workspacePath *（绝对路径）</div>
+              <input className="f-input" aria-label="workspacePath" value={newWorkspace} onChange={(e) => setNewWorkspace(e.target.value)} placeholder="C:\\work\\project" />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ flex: 1 }}>
+                  <div className="f-label">模型 model</div>
+                  <input className="f-input" value={newModel} onChange={(e) => setNewModel(e.target.value)} />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <div className="f-label">供应商 providerId</div>
+                  <input className="f-input" value={newProvider} onChange={(e) => setNewProvider(e.target.value)} />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <div className="f-label">权限模式</div>
+                  <select className="f-input" value={newPerm} onChange={(e) => setNewPerm(e.target.value as 'auto' | 'fullAgency')}>
+                    <option value="auto">auto</option>
+                    <option value="fullAgency">fullAgency</option>
+                  </select>
+                </div>
+              </div>
+              {err && <div className="m-error">✗ {err}</div>}
+              <div className="m-actions">
+                <button className="btn" onClick={() => setAddOpen(false)}>取消</button>
+                <button className="btn primary" disabled={busy} onClick={() => void createAgent()}>创建</button>
+              </div>
+            </div>
           </div>
         </div>
       )}

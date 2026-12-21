@@ -94,6 +94,8 @@ export class GuiSidecarClient {
   readonly base: string;
   private readonly fetchImpl: GuiFetch;
   private readonly token?: string;
+  /** 2.4.x 多窗口：次要窗口绑定的独立 loop 线 id（null = 跟随服务端活跃线）。 */
+  lineSessionId: string | null = null;
 
   constructor(opts: GuiSidecarClientOptions) {
     this.base = opts.base.replace(/\/+$/, '');
@@ -153,13 +155,28 @@ export class GuiSidecarClient {
     return this.parseJson<T>(res);
   }
 
+  /** 2.4.x：次要窗口把绑定线 id 注入线寻址 POST/管理面 body（显式字段优先）。 */
+  private withLineBody(path: string, body: unknown): unknown {
+    if (!this.lineSessionId) return body;
+    const scoped =
+      path.startsWith('/chat/') ||
+      path === '/sessions/fork' ||
+      path.startsWith('/session/') ||
+      path.startsWith('/api/admin/');
+    if (!scoped) return body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
+    const obj = body as Record<string, unknown>;
+    if ('sessionId' in obj) return body;
+    return { ...obj, sessionId: this.lineSessionId };
+  }
+
   async postJson<T = Record<string, unknown>>(path: string, body: unknown): Promise<T> {
     let res: GuiFetchResponse;
     try {
       res = await this.fetchImpl(this.url(path), {
         method: 'POST',
         headers: this.withAuth({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(body ?? {}),
+        body: JSON.stringify(this.withLineBody(path, body ?? {})),
       });
     } catch (err) {
       throw this.normalizeTransport(err);

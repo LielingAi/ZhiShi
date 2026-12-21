@@ -20,8 +20,8 @@
  *    在 `sse.ts` 是 fail-closed + 告警，`sse-whitelist-crosscheck` 会变红。
  *    TUI 自己拉，不靠广播。
  *
- * 已知差一处（S5 才补）：`TODO(S5)` 处是执行器接线与 AbortSignal（超时后 JS 无法
- * 取消已在跑的 promise，只能丢弃结果）。
+ * 执行器超时经 AbortSignal 通知执行器取消（`DispatchExecutor(task, dispatch, signal)`），
+ * 同时丢弃迟到结果；组合根注入 `cronTurnExecutor` 与桌面通知器。
  */
 
 import { randomUUID } from 'node:crypto';
@@ -33,6 +33,11 @@ import {
   taskUpdateStatus,
   type TaskOpResult,
 } from './ops';
+import {
+  setSchedulerBounceHook,
+  shouldNotifyTask,
+  type TaskNotificationHook,
+} from './hooks';
 import { nextCronFire } from './cron';
 import { taskSchedulerOwner } from './ownership';
 import {
@@ -93,7 +98,11 @@ export type InitialTarget =
  * `TaskExecutor`（'user' | 'agent' 那个枚举）；语义上它就是任务书里的
  * `TaskExecutor = (task, dispatch) => Promise<DispatchOutcome>`。
  */
-export type DispatchExecutor = (task: Task, dispatch: DispatchPayload) => Promise<DispatchOutcome>;
+export type DispatchExecutor = (
+  task: Task,
+  dispatch: DispatchPayload,
+  signal?: AbortSignal,
+) => Promise<DispatchOutcome>;
 
 /** 派发载荷：字段名与 `/cron/execute-sync` 的 body 一致，S5 可直接透传。 */
 export interface DispatchPayload {
@@ -160,8 +169,10 @@ export interface SchedulerOptions {
   now?: () => number;
   /** 注入等待。测试传"把虚拟时钟往前拨"的实现即可让循环瞬间跑完。 */
   sleep?: (ms: number) => Promise<void>;
-  /** 注入执行器；缺省是「S5 未接线」的失败实现。 */
+  /** 注入执行器；缺省是「未接线」的失败实现。 */
   executor?: DispatchExecutor;
+  /** 桌面通知实现（组合根注入真实 OS 通知；测试默认 no-op）。 */
+  notifier?: TaskNotificationHook;
   /** wall-clock 轮询粒度（默认 30s；测试可缩小）。 */
   pollMs?: number;
   /** 单次执行超时（默认 60 分钟）。 */
@@ -412,8 +423,11 @@ export function isProviderResolutionFailure(message: string | undefined): boolea
 const executorNotConfigured: DispatchExecutor = async () => ({
   ok: false,
   error: 'task executor not configured (composition root must inject cronTurnExecutor)',
-  durationMs: 0,
 });
+
+const defaultNotifier: TaskNotificationHook = async () => {
+  /* 未注入通知器时不发通知（组合根注入 desktopTaskNotifier）。 */
+};
 
 // ============ 小工具 ============
 
@@ -502,6 +516,7 @@ export class TaskScheduler {
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly executor: DispatchExecutor;
+  private readonly notifier: TaskNotificationHook;
   private readonly pollMs: number;
   private readonly executionTimeoutMs: number;
   private readonly maxLoopIterations?: number;
@@ -523,6 +538,7 @@ export class TaskScheduler {
     this.now = options.now ?? (() => Date.now());
     this.sleep = options.sleep ?? defaultSleep;
     this.executor = options.executor ?? executorNotConfigured;
+    this.notifier = options.notifier ?? defaultNotifier;
     this.pollMs = options.pollMs ?? WALL_CLOCK_POLL_MS;
     this.executionTimeoutMs = options.executionTimeoutMs ?? EXECUTION_TIMEOUT_MS;
     this.maxLoopIterations = options.maxLoopIterations;
@@ -896,12 +912,17 @@ export class TaskScheduler {
     const startedAt = this.now();
     let outcome: DispatchOutcome;
     let timedOut = false;
+    const abort = new AbortController();
     try {
-      const raced = await this.withTimeout(this.executor(task, payload), this.executionTimeoutMs);
+      const raced = await this.withTimeout(
+        this.executor(task, payload, abort.signal),
+        this.executionTimeoutMs,
+        abort,
+      );
       if (raced === TIMED_OUT) {
         timedOut = true;
         outcome = { ok: false, error: 'Execution timed out' };
-        console.error(`[task-scheduler] ${taskId} 执行超时（${this.executionTimeoutMs}ms）`);
+        console.error(`[task-scheduler] ${taskId} 执行超时（${this.executionTimeoutMs}ms），已发出取消信号`);
       } else {
         outcome = raced;
       }
@@ -1160,11 +1181,28 @@ export class TaskScheduler {
   private async stopForEndCondition(taskId: string, reason: 'deadline' | 'max-executions'): Promise<void> {
     const message = reason === 'deadline' ? 'endCondition: deadline' : 'endCondition: max executions';
     console.log(`[task-scheduler] ${taskId} 命中结束条件（${reason}）—— 收尾`);
-    await this.stopAndComplete(taskId, message);
+    await this.stopAndComplete(taskId, message, 'endCondition');
+  }
+
+  private async dispatchNotify(
+    task: Task,
+    event: 'done' | 'blocked' | 'endCondition',
+    detail?: string,
+  ): Promise<void> {
+    if (!shouldNotifyTask(task, event)) return;
+    try {
+      await this.notifier(task, event, detail);
+    } catch (err) {
+      console.warn(`[task-scheduler] 通知派发失败：${errText(err)}`);
+    }
   }
 
   /** disarm + 把 Task 推进 done（Rust `stop_scheduled_task_internal` → `complete_task_after_stop`）。 */
-  private async stopAndComplete(taskId: string, reason: string | undefined): Promise<void> {
+  private async stopAndComplete(
+    taskId: string,
+    reason: string | undefined,
+    event: 'done' | 'endCondition' = 'done',
+  ): Promise<void> {
     await this.disarm(taskId, reason);
     const { message, actor, source } = classifyCompletion(reason);
     const task = await this.store.getRaw(taskId);
@@ -1180,7 +1218,9 @@ export class TaskScheduler {
     });
     if (!result.ok) {
       console.warn(`[task-scheduler] ${taskId} 收尾迁移 done 失败：${result.error}`);
+      return;
     }
+    await this.dispatchNotify(task, event, message);
   }
 
   /**
@@ -1206,7 +1246,11 @@ export class TaskScheduler {
       actor: 'system',
       source: 'crash',
     });
-    if (!result.ok) console.warn(`[task-scheduler] ${taskId} 转 blocked 失败：${result.error}`);
+    if (!result.ok) {
+      console.warn(`[task-scheduler] ${taskId} 转 blocked 失败：${result.error}`);
+      return;
+    }
+    await this.dispatchNotify(task, 'blocked', message);
   }
 
   // ---- 运行态小工具 ----
@@ -1234,13 +1278,21 @@ export class TaskScheduler {
   /** 带超时的执行器调用；超时返回哨兵，且**清掉定时器**（测试不留活 timer）。 */
   private async withTimeout(
     work: Promise<DispatchOutcome>,
-    ms: number
+    ms: number,
+    abort?: AbortController,
   ): Promise<DispatchOutcome | typeof TIMED_OUT> {
     if (ms <= 0) return work;
     let timer: NodeJS.Timeout | undefined;
     try {
       const timeout = new Promise<typeof TIMED_OUT>((resolve) => {
-        timer = setTimeout(() => resolve(TIMED_OUT), ms);
+        timer = setTimeout(() => {
+          try {
+            abort?.abort();
+          } catch {
+            /* ignore */
+          }
+          resolve(TIMED_OUT);
+        }, ms);
         timer.unref?.();
       });
       return await Promise.race([work, timeout]);
@@ -1267,12 +1319,19 @@ let schedulerSingleton: TaskScheduler | null = null;
  * 状态。若每个调用点 `createTaskScheduler()` 各造一个，"同一任务同刻只跑一次"
  * 立刻失效（两个实例各有各的集）。`store` 只在首次构造时读入。
  */
-export function getTaskScheduler(store?: TaskStore, executor?: DispatchExecutor): TaskScheduler {
+export function getTaskScheduler(
+  store?: TaskStore,
+  executor?: DispatchExecutor,
+  notifier?: TaskNotificationHook,
+): TaskScheduler {
   if (schedulerSingleton === null) {
     schedulerSingleton = new TaskScheduler({
       store: store ?? createTaskStore(),
       ...(executor ? { executor } : {}),
+      ...(notifier ? { notifier } : {}),
     });
+    const instance = schedulerSingleton;
+    setSchedulerBounceHook((taskId) => instance.bounce(taskId));
   }
   return schedulerSingleton;
 }
@@ -1280,4 +1339,5 @@ export function getTaskScheduler(store?: TaskStore, executor?: DispatchExecutor)
 /** 测试用：丢弃单例（不清 loop —— 调用方负责先 shutdown）。 */
 export function resetTaskSchedulerForTest(): void {
   schedulerSingleton = null;
+  setSchedulerBounceHook(null);
 }

@@ -89,6 +89,14 @@ import {
 } from '../model/archive';
 import { reduceSseEvent } from '../model/reducer';
 import { reportDownloadUrl, type ReportResultView } from '../model/report';
+import { createTaskSlice } from './task-slice';
+import { createLineSlice } from './line-slice';
+import {
+  ensureSessionTab,
+  loadSessionTabs,
+  saveSessionTabs,
+  type SessionTab,
+} from '../model/session-tabs';
 import type { SseEventPayloadMap } from '../../../shared/sse-events.generated';
 import type { EnvRunLike } from '../model/env-panel';
 import {
@@ -139,7 +147,7 @@ import {
   parseCampaignRecords,
   type CampaignRecordLike,
 } from '../model/campaign';
-import { buildLineRows, parseLineList, shortLineId, type LineRow } from '../model/lines';
+import { buildLineRows, parseLineList, type LineRow } from '../model/lines';
 import {
   clampSidePaneWidth,
   initialSidePaneOpen,
@@ -406,6 +414,12 @@ export interface GuiState {
    *  丢弃（GUI 全量订阅；busy 安全切换后旧线仍在写档案，不过滤会被旧线
    *  快照反复盖掉 = 「切环境档案丢失」）。 */
   archiveSessionId: string | null;
+  /** 多标签会话：标签清单 + 活跃标签 + 当前 loop 线 id（2.4.2）。 */
+  sessionTabs: SessionTab[];
+  activeTabId: string | null;
+  currentLineId: string | null;
+  /** 次要窗口独立线 id（null = 主窗口/跟随活跃线）。 */
+  windowLineId: string | null;
   /** 看板高亮实体（流内「→V3」徽章点进来的定位;null = 无高亮）。 */
   archiveHighlightId: string | null;
   /** 跳流目标：档案锚 → 流内 user 消息 id（一次性信号——Stream 按 nonce
@@ -645,6 +659,10 @@ export interface GuiState {
   /** 切到指定线（/sessions/switch 同 resumeSession 语义；busy 类错误服务端裁决,
    *  文案原样 toast——与 resumeSession 的本地闸不同,切线交给服务端排它）。 */
   switchToLine(loopSessionId: string): Promise<void>;
+  /** 多标签会话（2.4.2）：切换/新建/关闭标签。 */
+  switchSessionTab(id: string): Promise<void>;
+  newSessionTab(): Promise<void>;
+  closeSessionTab(id: string): void;
   /** 私有线 → 共享线（line/share；无权时服务端 403,toast 原文）。 */
   shareLine(loopSessionId: string): Promise<void>;
   /** 共享线 → 私有线（line/unshare,归属改登记为调用方）。 */
@@ -733,6 +751,29 @@ let bootPollTimer: ReturnType<typeof setInterval> | null = null;
 
 // 1.3.3 @ 补全数据源缓存（模块级；不在 state 里避免渲染抖动）。
 /** File → base64（不带 data: 前缀，对齐 ChatImage.data）。 */
+/** 自动重连退避：连接失败时最多 20 次（每次 1.5s），成功后清零。 */
+const MAX_CONNECT_RETRIES = 20;
+let connectRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let connectRetryAttempts = 0;
+
+function clearConnectRetry(): void {
+  if (connectRetryTimer) {
+    clearTimeout(connectRetryTimer);
+    connectRetryTimer = null;
+  }
+}
+
+function scheduleConnectRetry(get: () => GuiState): void {
+  if (connectRetryTimer) return;
+  if (connectRetryAttempts >= MAX_CONNECT_RETRIES) return;
+  connectRetryAttempts += 1;
+  connectRetryTimer = setTimeout(() => {
+    connectRetryTimer = null;
+    get().init();
+  }, 1500);
+  connectRetryTimer.unref?.();
+}
+
 async function readFileBase64(file: File): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   let binary = '';
@@ -846,6 +887,10 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
   // 1.4.4 研究档案（分屏看板）
   archive: null,
   archiveSessionId: null,
+  sessionTabs: loadSessionTabs(browserStorage()),
+  activeTabId: null,
+  currentLineId: null,
+  windowLineId: null,
   archiveHighlightId: null,
   archiveJumpTarget: null,
 
@@ -909,6 +954,7 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
 
   init() {
     if (connecting || client) return;
+    clearConnectRetry();
     connecting = true;
     const gen = ++lifecycleGen;
     envRestoreDone = false;
@@ -936,7 +982,7 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
             connectionState: 'failed',
             connectError: `团队大脑地址非法：${conn.serverUrl || '（空）'}（设置 → 连接 修改，例：http://10.0.0.8:7411）`,
           });
-          return;
+          return; // 地址非法不自动重试（需用户改配置）
         }
         let clientBase = base;
         if (invoke) {
@@ -948,14 +994,20 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
             connecting = false;
             set({
               connectionState: 'failed',
-              connectError: `本地中继启动失败（团队大脑 ${base}）——详见日志（~/.zhishi/logs/unified-*.log），点「重试」`,
+              connectError: `本地中继启动失败（团队大脑 ${base}）——详见日志（~/.zhishi/logs/unified-*.log），自动重试中…`,
             });
+            scheduleConnectRetry(get);
             return;
           }
           clientBase = `http://127.0.0.1:${relayPort}`;
         }
         set({ connectionState: 'connecting', connectError: null });
         client = new GuiSidecarClient({ base: clientBase, token: conn.token.trim() ? conn.token.trim() : undefined });
+        const remoteLine = await setupSecondaryWindowLine(client, invoke, search);
+        if (gen !== lifecycleGen) return;
+        if (remoteLine) {
+          set({ windowLineId: remoteLine, currentLineId: remoteLine, sessionTabs: [], activeTabId: remoteLine });
+        }
         const probe = await client.probeHealth();
         if (gen !== lifecycleGen) return;
         if (!probe.ok) {
@@ -965,8 +1017,9 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
             connectionState: 'failed',
             // probe 传输层消息里嵌的是中继地址——换回升维前的真实大脑地址，
             // 用户照此排查网络/token，而不是对着 127.0.0.1 发愣。
-            connectError: `无法连接团队大脑（${base}）：${probe.error.replaceAll(clientBase, base)}`,
+            connectError: `无法连接团队大脑（${base}）：${probe.error.replaceAll(clientBase, base)}——自动重试中…`,
           });
+          scheduleConnectRetry(get);
           return;
         }
         void get().refreshSidebar();
@@ -986,8 +1039,9 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
         connecting = false;
         set({
           connectionState: 'failed',
-          connectError: '未发现 sidecar 端口（应用就绪后点「重试」）',
+          connectError: '未发现 sidecar 端口（自动重试中…）',
         });
+        scheduleConnectRetry(get);
         return;
       }
       set({ connectionState: 'connecting', connectError: null });
@@ -999,6 +1053,11 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
         base: `http://127.0.0.1:${port}`,
         token: conn.token.trim() ? conn.token.trim() : undefined,
       });
+      const localLine = await setupSecondaryWindowLine(client, invoke, search);
+      if (gen !== lifecycleGen) return;
+      if (localLine) {
+        set({ windowLineId: localLine, currentLineId: localLine, sessionTabs: [], activeTabId: localLine });
+      }
       void get().refreshSidebar();
       void loadModels(get, set);
       get().reconnect();
@@ -1007,6 +1066,8 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
 
   dispose() {
     lifecycleGen++;
+    clearConnectRetry();
+    connectRetryAttempts = 0;
     abortController?.abort();
     abortController = null;
     client = null;
@@ -1034,6 +1095,15 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
               connectionState: 'live',
               connectError: null,
             };
+            clearConnectRetry();
+            connectRetryAttempts = 0;
+            if (res.lineSessionId) {
+              patch.currentLineId = res.lineSessionId;
+              const nextTabs = ensureSessionTab(s.sessionTabs, res.lineSessionId);
+              patch.sessionTabs = nextTabs;
+              patch.activeTabId = res.lineSessionId;
+              saveSessionTabs(nextTabs, browserStorage());
+            }
             if (res.workspace) {
               patch.workspace = res.workspace;
               // 1.3.2 任务二 #2：chat:init 带 environment 锚时走锚定路径
@@ -1205,7 +1275,10 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
         })();
       };
       try {
-        for await (const input of c.openSse('/chat/stream', {
+        const streamPath = c.lineSessionId
+          ? `/chat/stream?sessionId=${encodeURIComponent(c.lineSessionId)}&attach=1`
+          : '/chat/stream';
+        for await (const input of c.openSse(streamPath, {
           signal: ac.signal,
           onReconnect: (_attempt, _cause) => {
             set({ connectionState: 'reconnecting' });
@@ -2369,214 +2442,9 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
     set({ tasksSelected: null });
   },
 
-  async acceptTask(id, note) {
-    const c = client;
-    const s = get();
-    if (!c) {
-      s.showToast('未连接 sidecar');
-      return;
-    }
-    try {
-      const res = await api.taskAccept(c, { id, ...(note?.trim() ? { note: note.trim() } : {}) });
-      if (!res.success) {
-        s.showToast(`验收失败：${res.error ?? '未知错误'}`);
-        return;
-      }
-      s.showToast(`✓ 任务 ${id} 已验收`);
-      await get().refreshTasksTab();
-    } catch (err) {
-      s.showToast(`验收失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
+  ...createTaskSlice({ get, set, getClient: () => client }),
 
-  async taskGetRecord(id) {
-    const c = client;
-    if (!c) return null;
-    try {
-      const data = await api.taskGet(c, id);
-      if (!data || typeof data !== 'object') return null;
-      const obj = data as Record<string, unknown>;
-      const rec = obj.task && typeof obj.task === 'object' ? (obj.task as Record<string, unknown>) : obj;
-      return rec;
-    } catch (err) {
-      get().showToast(`读取任务详情失败：${err instanceof Error ? err.message : String(err)}`);
-      return null;
-    }
-  },
 
-  async createTask(input) {
-    const c = client;
-    if (!c) {
-      get().showToast('未连接 sidecar');
-      return false;
-    }
-    try {
-      const res = await api.taskCreateDirect(c, input);
-      if (!res.success) {
-        get().showToast(`创建任务失败：${res.error ?? '未知错误'}`);
-        return false;
-      }
-      get().showToast(`✓ 任务已创建：${input.name}`);
-      await get().refreshTasksTab();
-      return true;
-    } catch (err) {
-      get().showToast(`创建任务失败：${err instanceof Error ? err.message : String(err)}`);
-      return false;
-    }
-  },
-
-  async createTaskFromAlignment(input) {
-    const c = client;
-    if (!c) {
-      get().showToast('未连接 sidecar');
-      return false;
-    }
-    try {
-      const res = await api.taskCreateFromAlignment(c, input);
-      if (!res.success) {
-        get().showToast(`创建任务失败：${res.error ?? '未知错误'}`);
-        return false;
-      }
-      get().showToast(`✓ 任务已创建：${input.name}`);
-      await get().refreshTasksTab();
-      return true;
-    } catch (err) {
-      get().showToast(`创建任务失败：${err instanceof Error ? err.message : String(err)}`);
-      return false;
-    }
-  },
-
-  async updateTask(id, patch) {
-    const c = client;
-    if (!c) return false;
-    try {
-      const res = await api.taskUpdate(c, { id, ...patch });
-      if (!res.success) {
-        get().showToast(`更新任务失败：${res.error ?? '未知错误'}`);
-        return false;
-      }
-      get().showToast('✓ 任务已更新');
-      await get().refreshTasksTab();
-      return true;
-    } catch (err) {
-      get().showToast(`更新任务失败：${err instanceof Error ? err.message : String(err)}`);
-      return false;
-    }
-  },
-
-  async taskRunOp(id, rerun = false) {
-    const c = client;
-    if (!c) return;
-    try {
-      const res = rerun ? await api.taskRerun(c, id) : await api.taskRun(c, id);
-      if (!res.success) {
-        get().showToast(`${rerun ? '重跑' : '派发'}任务失败：${res.error ?? '未知错误'}`);
-        return;
-      }
-      get().showToast(`✓ 任务 ${id} 已${rerun ? '重新派发' : '派发'}`);
-      await get().refreshTasksTab();
-    } catch (err) {
-      get().showToast(`${rerun ? '重跑' : '派发'}任务失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
-
-  async taskSetStatus(id, status, message) {
-    const c = client;
-    if (!c) return;
-    try {
-      const res = await api.taskUpdateStatus(c, { id, status, ...(message?.trim() ? { message: message.trim() } : {}) });
-      if (!res.success) {
-        get().showToast(`状态流转失败：${res.error ?? '未知错误'}`);
-        return;
-      }
-      get().showToast(`✓ 任务 ${id} → ${status}`);
-      await get().refreshTasksTab();
-    } catch (err) {
-      get().showToast(`状态流转失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
-
-  async taskArchiveOp(id) {
-    const c = client;
-    if (!c) return;
-    try {
-      const res = await api.taskArchive(c, { id });
-      if (!res.success) {
-        get().showToast(`归档失败：${res.error ?? '未知错误'}`);
-        return;
-      }
-      get().showToast(`✓ 任务 ${id} 已归档`);
-      await get().refreshTasksTab();
-    } catch (err) {
-      get().showToast(`归档失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
-
-  async taskDeleteOp(id) {
-    const c = client;
-    if (!c) return;
-    try {
-      const res = await api.taskDelete(c, id);
-      if (!res.success) {
-        get().showToast(`删除失败：${res.error ?? '未知错误'}`);
-        return;
-      }
-      get().showToast(`✓ 任务 ${id} 已删除`);
-      await get().refreshTasksTab();
-    } catch (err) {
-      get().showToast(`删除失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
-
-  async taskAppendSessionOp(id, sessionId) {
-    const c = client;
-    if (!c) return;
-    try {
-      const res = await api.taskAppendSession(c, { id, sessionId });
-      if (!res.success) {
-        get().showToast(`关联会话失败：${res.error ?? '未知错误'}`);
-        return;
-      }
-      get().showToast(`✓ 已为任务 ${id} 关联线 ${sessionId}`);
-      await get().refreshTasksTab();
-    } catch (err) {
-      get().showToast(`关联会话失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
-
-  async taskReadDocContent(id, doc) {
-    const c = client;
-    if (!c) return null;
-    try {
-      const res = await api.taskReadDoc(c, id, doc);
-      if (!res.success) {
-        get().showToast(`读取任务文档失败：${res.error ?? '未知错误'}`);
-        return null;
-      }
-      return res.data?.content ?? '';
-    } catch (err) {
-      get().showToast(`读取任务文档失败：${err instanceof Error ? err.message : String(err)}`);
-      return null;
-    }
-  },
-
-  async taskWriteDocContent(id, doc, content) {
-    const c = client;
-    if (!c) return false;
-    try {
-      const res = await api.taskWriteDoc(c, { id, doc, content });
-      if (!res.success) {
-        get().showToast(`保存任务文档失败：${res.error ?? '未知错误'}`);
-        return false;
-      }
-      get().showToast(`✓ 任务文档 ${doc} 已保存`);
-      await get().refreshTasksTab();
-      return true;
-    } catch (err) {
-      get().showToast(`保存任务文档失败：${err instanceof Error ? err.message : String(err)}`);
-      return false;
-    }
-  },
 
   async selectTaskRow(key: string) {
     const c = client;
@@ -2810,69 +2678,7 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
     }
   },
 
-  async switchToLine(loopSessionId: string) {
-    const c = client;
-    const state = get();
-    if (!c) {
-      state.showToast('未连接 sidecar');
-      return;
-    }
-    try {
-      const res = await api.switchSession(c, loopSessionId);
-      if (!res.success) {
-        // busy/越权类错误文案原样展示（服务端裁决,前端不预判——切线无本地闸）。
-        state.showToast(`切线失败：${res.error ?? '未知错误'}`);
-        return;
-      }
-      set({ page: 'chat', drawer: null, overlay: null });
-      get().reconnect();
-      void get().refreshSidebar();
-      get().showReceipt(`已切到线 ${shortLineId(loopSessionId)}`);
-    } catch (err) {
-      state.showToast(`切线失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
-
-  async shareLine(loopSessionId: string) {
-    const c = client;
-    const state = get();
-    if (!c) {
-      state.showToast('未连接 sidecar');
-      return;
-    }
-    try {
-      const res = await api.lineShare(c, loopSessionId);
-      if (!res.success) {
-        // 权限细化在服务端（403 forbidden）——文案原样 toast,前端不挡。
-        state.showToast(`共享失败：${res.error ?? '未知错误'}`);
-        return;
-      }
-      await get().refreshLines();
-      get().showReceipt(`已共享线 ${shortLineId(loopSessionId)}`);
-    } catch (err) {
-      state.showToast(`共享失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
-
-  async unshareLine(loopSessionId: string) {
-    const c = client;
-    const state = get();
-    if (!c) {
-      state.showToast('未连接 sidecar');
-      return;
-    }
-    try {
-      const res = await api.lineUnshare(c, loopSessionId);
-      if (!res.success) {
-        state.showToast(`转私有失败：${res.error ?? '未知错误'}`);
-        return;
-      }
-      await get().refreshLines();
-      get().showReceipt(`已转私有 ${shortLineId(loopSessionId)}`);
-    } catch (err) {
-      state.showToast(`转私有失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
+  ...createLineSlice({ get, set, getClient: () => client, storage: browserStorage }),
 
   // ── 第四批 v4：崩溃件检查器（research/list 的 fuzz 分拣结论桶） ────────
 
@@ -3677,6 +3483,32 @@ useGuiStore.subscribe((state, prev) => {
 // ---------------------------------------------------------------------------
 // 辅助（模块级，不暴露为 action）
 // ---------------------------------------------------------------------------
+
+/** 2.4.x：次要窗口在连接后创建并绑定自己的独立 loop 线（不抢共享活跃指针）。 */
+async function setupSecondaryWindowLine(
+  c: GuiSidecarClient,
+  invoke: ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | undefined,
+  search: string,
+): Promise<string | null> {
+  let label = 'main';
+  if (invoke) {
+    try {
+      const v = await invoke('get_window_label');
+      if (typeof v === 'string' && v) label = v;
+    } catch {
+      /* browser/dev：无 IPC 用 query 回退 */
+    }
+  }
+  const secondary = label !== 'main' || /(?:^|[?&])sessionWindow=1(?:&|$)/.test(search);
+  if (!secondary) return null;
+  const created = await api.sessionNew(c);
+  if (!created.success || !created.sessionId) {
+    console.warn('[window] 次要窗口创建独立线失败:', created.error);
+    return null;
+  }
+  c.lineSessionId = created.sessionId;
+  return created.sessionId;
+}
 
 function tauriInvoke(): { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } {
   const w =
