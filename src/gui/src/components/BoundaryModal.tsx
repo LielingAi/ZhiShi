@@ -35,7 +35,7 @@ export function BoundaryModal(): React.JSX.Element | null {
           <span className="m-title">
             ⚠ {meta.title}
           </span>
-          <span className="m-sub">越界 · 每次都要人批准 · 无「永远允许」</span>
+          <span className="m-sub">越界操作 · 每次都需要你确认，不会记住「永远允许」</span>
         </div>
         <div className="m-body">
           <div className="bd-desc">{meta.desc}</div>
@@ -63,7 +63,7 @@ export function BoundaryModal(): React.JSX.Element | null {
             </div>
           )}
           <div className="f-label" style={{ marginTop: 10 }}>
-            自然语言应答（可选——批准/拒绝时附上一句话，留档进 transcript）
+            补充说明（可选，会随批准/拒绝一起记录）
           </div>
           <input
             className="f-input"

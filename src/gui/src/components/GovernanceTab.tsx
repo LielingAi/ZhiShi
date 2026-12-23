@@ -228,10 +228,10 @@ export function GovernanceTab(): React.JSX.Element {
   return (
     <>
       <div className="set-group">
-        <div className="sg-title">线路对账（line/reconcile）</div>
+        <div className="sg-title">线路对账</div>
         <div className="set-row">
           <div>
-            <div className="sr-label">扫描 workspace 线归属与绑定一致性</div>
+            <div className="sr-label">扫描各工作区的线归属与绑定一致性</div>
             <div className="sr-desc">启动自检同源逻辑；问题可据此修复或重绑</div>
           </div>
           <div className="sr-control">
@@ -242,11 +242,11 @@ export function GovernanceTab(): React.JSX.Element {
         </div>
         {reconcile && (
           <div className="sr-desc" style={{ padding: '4px 2px' }}>
-            检查 workspace {reconcile.checkedWorkspaces} 个 · 线 {reconcile.checkedLines} 条 · 问题 {reconcile.issues.length} 个
+            检查工作区 {reconcile.checkedWorkspaces} 个 · 线 {reconcile.checkedLines} 条 · 问题 {reconcile.issues.length} 个
             {reconcile.issues.map((iss, i) => (
               <div key={i}>
                 · {iss.kind ?? 'issue'} {iss.detail ?? iss.message ?? JSON.stringify(iss)}
-                {iss.workspace ? ` · workspace=${iss.workspace}` : ''}
+                {iss.workspace ? ` · 工作区=${iss.workspace}` : ''}
                 {iss.envKey ? ` · env=${iss.envKey}` : ''}
                 {iss.lineId ? ` · line=${iss.lineId}` : ''}
                 {(iss.sessionId ?? iss.lineId) ? ` · session=${iss.sessionId ?? iss.lineId}` : ''}

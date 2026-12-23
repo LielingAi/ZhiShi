@@ -119,7 +119,7 @@ export function SystemTab(): React.JSX.Element {
             <button
               className="btn small"
               disabled={busy}
-              title="reload——重扫子代理定义等运行时状态（不重启 sidecar）"
+              title="重新加载子代理定义等运行时状态（不重启本地服务）"
               onClick={async () => {
                 const c = getGuiClient();
                 if (!c) return;

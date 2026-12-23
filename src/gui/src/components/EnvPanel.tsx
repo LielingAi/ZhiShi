@@ -107,12 +107,12 @@ export function EnvPanel(): React.JSX.Element | null {
         ))}
         <div className="ep-foot">
           <span className="ep-link" onClick={() => { closeEnvPanel(); setPage('gate'); }}>
-            正门（选/建/台账）
+            正门（选择 / 新建环境）
           </span>
           <span className="ep-link" onClick={() => void loadEnvRuns()}>
             ⟳ 刷新
           </span>
-          <span>Ctrl+K → use 切环境</span>
+          <span>Ctrl+K 输入 use 切换环境</span>
         </div>
       </div>
     </div>

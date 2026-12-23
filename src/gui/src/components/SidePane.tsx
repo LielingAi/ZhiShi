@@ -37,7 +37,7 @@ function SidePaneLines(): React.JSX.Element {
         <span className="sp-lines-title">线</span>
         <button
           className="ln-icon"
-          title="刷新线清单（line/list）"
+          title="刷新线列表"
           onClick={() => void refreshLines()}
         >
           ⟳
@@ -55,7 +55,7 @@ function SidePaneLines(): React.JSX.Element {
       <div className="ln-list sp-lines-list">
         {lines.length === 0 && (
           <div className="ov-empty">
-            {loading ? '拉取线清单…' : '这个 workspace 还没有线——会话会按环境自动分线'}
+            {loading ? '正在加载线列表…' : '这个环境还没有线。发一条消息即可开始。'}
           </div>
         )}
         {lines.map((r) => (
@@ -72,7 +72,7 @@ function SidePaneLines(): React.JSX.Element {
           >
             <span className="ln-caret">{r.active ? '▸' : ''}</span>
             <span className="ln-id">{shortLineId(r.id)}</span>
-            <span className="ln-env">{r.envKey}</span>
+            <span className="ln-env">{r.envKey === 'local' ? '本机' : r.envKey}</span>
             <span className="ln-owner">{r.ownerLabel}</span>
             <span
               className={`ln-dot ${r.stateDot}`}
@@ -83,7 +83,7 @@ function SidePaneLines(): React.JSX.Element {
             {r.canShare && (
               <button
                 className="btn small"
-                title="line/share——私有线转为共享线"
+                title="设为共享线"
                 onClick={(e) => {
                   e.stopPropagation();
                   void shareLine(r.id);
@@ -95,7 +95,7 @@ function SidePaneLines(): React.JSX.Element {
             {r.canUnshare && (
               <button
                 className="btn small"
-                title="line/unshare——共享线转回私有（归属改为你）"
+                title="转为私有线（归属改为你）"
                 onClick={(e) => {
                   e.stopPropagation();
                   void unshareLine(r.id);

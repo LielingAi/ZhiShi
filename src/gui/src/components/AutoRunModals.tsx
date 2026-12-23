@@ -17,6 +17,7 @@ import { useState } from 'react';
 import type React from 'react';
 
 import { useGuiStore } from '../store/useGuiStore';
+import { Icon } from './Icon';
 import {
   BUDGET_KIND_LABELS,
   DEFAULT_BUDGET_LIMITS,
@@ -79,14 +80,14 @@ function AutoRunStartModal(): React.JSX.Element | null {
     <div className="modal-backdrop open">
       <div className="modal ar-start-modal">
         <div className="m-head">
-          <span className="m-title">⚡ 启动 auto loop</span>
-          <span className="m-sub">目标式研究循环 · 启动即锁定 · 运行中仅观察</span>
+          <span className="m-title"><Icon name="bolt" /> 启动自动循环</span>
+          <span className="m-sub">目标式研究循环 · 启动后锁定环境与验收条件 · 运行中仅观察</span>
           <button className="m-close" onClick={closeModal}>✕</button>
         </div>
         <div className="m-body">
           <div className="form-col">
             <div>
-              <div className="f-label">任务名（必填 · 列表/观察卡标识）</div>
+              <div className="f-label">任务名（必填）</div>
               <input
                 className="f-input"
                 placeholder="一句话摘要"
@@ -95,7 +96,7 @@ function AutoRunStartModal(): React.JSX.Element | null {
               />
             </div>
             <div>
-              <div className="f-label">环境（可选任意已登记环境 · 启动即锁定该环境）</div>
+              <div className="f-label">环境（启动后锁定，运行中不可切换）</div>
               {noEnv ? (
                 <div className="m-note">未选环境——先在正门选择环境（一切操作都在环境内）</div>
               ) : (
@@ -114,18 +115,18 @@ function AutoRunStartModal(): React.JSX.Element | null {
               )}
             </div>
             <div>
-              <div className="f-label">目标（必填 · 驱动循环的锚）</div>
+              <div className="f-label">目标（必填）</div>
               <textarea
                 className="f-input"
                 rows={2}
-                placeholder="要达成什么的陈述"
+                placeholder="描述要达成的目标"
                 value={goal}
                 onChange={(e) => setGoal(e.target.value)}
               />
             </div>
           </div>
 
-          <div className="f-label" style={{ marginTop: 10 }}>预算（三选一 · 默认保守 · 强制超时封顶）</div>
+          <div className="f-label" style={{ marginTop: 10 }}>预算（三选一 · 默认保守）</div>
           <div className="ar-budget-row">
             {BUDGET_KINDS.map((k) => (
               <label className="ar-radio" key={k}>
@@ -148,7 +149,7 @@ function AutoRunStartModal(): React.JSX.Element | null {
           {budgetKind === 'tokens' && <div className="m-note">tokens 按 K/M 计（如 8000000 = 8M）</div>}
 
           <div className="f-label" style={{ marginTop: 10 }}>
-            验收条件（必填 ≥1 条 · 每条一条可验证陈述 · 启动即锁定，agent 不可改 · 任一达成即完成）
+            验收条件（必填，至少 1 条；启动后锁定，任一达成即完成）
           </div>
           <div className="ar-crit-list">
             {criteria.map((c, i) => (
@@ -172,7 +173,7 @@ function AutoRunStartModal(): React.JSX.Element | null {
           <button className="btn small" onClick={addCriterion}>＋ 添加条件</button>
 
           <div className="f-label" style={{ marginTop: 10 }}>
-            空转推进话术（可选 · 折叠）
+            空转推进话术（可选）
             <button className="btn small" style={{ marginLeft: 8 }} onClick={() => setStallOpen((v) => !v)}>
               {stallOpen ? '收起' : '展开'}
             </button>
@@ -192,7 +193,7 @@ function AutoRunStartModal(): React.JSX.Element | null {
 
           {err && <div className="m-error">✗ {err}</div>}
           <div className="m-hint">
-            启动即锁定：环境/验收条件不可改 · 每轮自动继续 · 停点只有达成 / 预算耗尽 / Esc / provider 连击 5 次 · 结束后看轨迹与研究档案
+            启动后锁定环境与验收条件，每轮自动继续。达成条件、预算耗尽、按 Esc，或连续 5 次模型服务失败时结束；结束后可查看轨迹与档案。
           </div>
           <div className="m-actions">
             <button className="btn" onClick={closeModal}>取消</button>
@@ -222,8 +223,8 @@ function AutoRunStopModal(): React.JSX.Element | null {
     <div className="modal-backdrop open">
       <div className="modal">
         <div className="m-head">
-          <span className="m-title">终止 auto loop？</span>
-          <span className="m-sub">auto-run/stop · 二次确认（Esc 防误触）</span>
+          <span className="m-title">终止自动循环？</span>
+          <span className="m-sub">需要二次确认（Esc 防误触）</span>
           <button className="m-close" onClick={closeModal}>✕</button>
         </div>
         <div className="m-body">
@@ -232,11 +233,11 @@ function AutoRunStopModal(): React.JSX.Element | null {
             <span className="wc-value">{autoRun.name}</span>
           </div>
           <div className="m-danger">
-            终止后 loop 结束、线回到普通模式——已有产出保留在轨迹与研究档案；
-            进行中的研究轮次会被丢弃。
+            终止后自动循环结束，线回到普通模式——已有产出保留在轨迹与研究档案；
+            进行中的轮次会被丢弃。
           </div>
           <div className="m-actions">
-            <button className="btn" onClick={closeModal}>取消（继续跑）</button>
+            <button className="btn" onClick={closeModal}>取消</button>
             <button
               className="btn danger"
               disabled={busy}
@@ -245,7 +246,7 @@ function AutoRunStopModal(): React.JSX.Element | null {
                 void confirmStopAutoRun().finally(() => setBusy(false));
               }}
             >
-              终止 loop
+              终止自动循环
             </button>
           </div>
         </div>

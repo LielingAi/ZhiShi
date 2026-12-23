@@ -27,7 +27,7 @@ class StartupErrorBoundary extends Component<{ children: ReactNode }, { err: Err
           font: '13px/1.6 Consolas,monospace',
           padding: 16,
           whiteSpace: 'pre-wrap',
-          background: '#0b0e13',
+          background: '#0b0d10',
         }}
       >
         {`[render error] ${err.message}\n\n${stack}`}

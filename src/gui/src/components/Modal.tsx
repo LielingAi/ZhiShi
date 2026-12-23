@@ -87,7 +87,7 @@ function BootModalInner({ recipeId }: { recipeId: string }): React.JSX.Element {
           <span className="m-title">
             构建环境 <b className="m-env-name">{recipe.id}</b>
           </span>
-          <span className="m-sub">{recipe.base} · 新建环境 · environment/up 真实构建</span>
+          <span className="m-sub">{recipe.base} · 新建环境 · 按配方构建</span>
           <button className="m-close" onClick={closeModal}>✕</button>
         </div>
         <div className="m-body">
@@ -103,7 +103,7 @@ function BootModalInner({ recipeId }: { recipeId: string }): React.JSX.Element {
           {failed && boot?.error && <div className="m-error">✗ {boot.error}</div>}
           {/* 1.5.9：构建期 ✕/Esc = 收起（构建在服务端继续，完成/失败均有
               toast），侧栏「构建中」行可随时重开进度。 */}
-          {running && <div className="m-hint">构建在后台继续——收起后从侧栏「构建中」重新打开进度</div>}
+          {running && <div className="m-hint">构建在后台继续——收起后回到正门点「构建中」重新打开进度</div>}
           {(done || failed) && (
             <div className="m-actions">
               <button
@@ -112,7 +112,7 @@ function BootModalInner({ recipeId }: { recipeId: string }): React.JSX.Element {
                   if (failed) closeModal();
                   else {
                     closeModal();
-                    showToast(`✓ 环境 ${recipe.id} 已就绪——侧栏「运行中」组切换进入`);
+                    showToast(`✓ 环境 ${recipe.id} 已就绪——正门「运行中」组切换进入`);
                   }
                 }}
               >
@@ -193,7 +193,7 @@ function AdoptModal({ recipeId }: { recipeId: string }): React.JSX.Element {
             </div>
           </div>
           <div className="m-note">
-            认领流程：连通测试 → 初始化（setup）→ 快照 zhishi-clean → 登记 vmTemplates（真实 environment/adopt）
+            认领流程：连通测试 → 初始化 → 创建干净快照 zhishi-clean → 登记为 VM 模板
           </div>
           {err && <div className="m-error">✗ {err}</div>}
           <div className="m-actions">
@@ -288,7 +288,7 @@ function PickMessageModal(): React.JSX.Element | null {
       <div className="modal">
         <div className="m-head">
           <span className="m-title">/{route.command} · {route.argTitle}</span>
-          <span className="m-sub">{targets.length} 条候选（wire 消息 id）</span>
+          <span className="m-sub">{targets.length} 条候选消息</span>
           <button className="m-close" onClick={closeModal}>✕</button>
         </div>
         <div className="m-body">
@@ -453,7 +453,7 @@ function NewEnvModal(): React.JSX.Element | null {
     body = (
       <>
         {items.length === 0 && (
-          <div className="ov-empty">本机未发现可接入环境（discover 扫描为空）——可上一步换来源</div>
+            <div className="ov-empty">本机没有发现可接入的环境——可以返回上一步更换来源</div>
         )}
         {items.map((it) => (
           <div
@@ -635,10 +635,10 @@ function NewEnvModal(): React.JSX.Element | null {
   } else {
     const actionText =
       source === 'docker-recipe' || source === 'vm-recipe'
-        ? 'environment/up 全自动构建（进度走构建模态轮询）'
+        ? '按配方全自动构建（进度可在构建窗口查看）'
         : source === 'discovered'
-          ? 'environment/add 登记入侧栏（运行中则自动切入）'
-          : 'environment/add 登记 SSH 主机';
+          ? '登记到环境列表（运行中则自动进入）'
+          : '登记 SSH 主机';
     body = (
       <>
         <div className="wiz-confirm">
@@ -881,7 +881,7 @@ function EnvRemoveModal(): React.JSX.Element | null {
           <span className="m-title">
             删除环境 <b className="m-env-name">{target.label}</b>
           </span>
-          <span className="m-sub">environment/rm · {target.kind}</span>
+          <span className="m-sub">{target.kind}</span>
           <button className="m-close" onClick={closeModal}>✕</button>
         </div>
         <div className="m-body">
@@ -953,7 +953,7 @@ function EnvRenameModal(): React.JSX.Element | null {
           <span className="m-title">
             重命名 <b className="m-env-name">{target.label}</b>
           </span>
-          <span className="m-sub">environment/rename · id {target.id} 不变</span>
+          <span className="m-sub">只修改显示名，环境 ID 不变</span>
           <button className="m-close" onClick={closeModal}>✕</button>
         </div>
         <div className="m-body">
@@ -1001,16 +1001,16 @@ function CampaignStopModal(): React.JSX.Element | null {
           <span className="m-title">
             终止战役 <b className="m-env-name">{target.goal}</b>
           </span>
-          <span className="m-sub">campaign/stop · {target.id}</span>
+          <span className="m-sub">{target.id}</span>
           <button className="m-close" onClick={closeModal}>✕</button>
         </div>
         <div className="m-body">
           <div className="m-danger">
-            终止后战役状态机落 stopped（终态不可续跑）——基座 fuzz 进程会被回收，
-            语料/崩溃现场保留在环境内；重新发起成本低，进行中的介入回合会被丢弃。
+            终止后战役进入已停止状态，无法继续；fuzz 进程会结束，语料与崩溃现场保留在环境内。
+            重新发起成本低，进行中的回合会被丢弃。
           </div>
           <div className="m-actions">
-            <button className="btn" onClick={closeModal}>取消（继续跑）</button>
+            <button className="btn" onClick={closeModal}>取消</button>
             <button
               className="btn danger"
               disabled={busy}
@@ -1084,7 +1084,7 @@ function EnvDetailModal(): React.JSX.Element | null {
             <div className="wiz-confirm-row"><span className="wiz-k">OS</span><span className="wiz-v">{entry.osFamily}</span></div>
           )}
           {entry.workspace && (
-            <div className="wiz-confirm-row" title="容器内 /workspace 挂载的宿主源目录（1.5.10——成果落盘层）">
+            <div className="wiz-confirm-row" title="容器内 /workspace 对应的本机目录（成果保存位置）">
               <span className="wiz-k">工作区</span><span className="wiz-v">{entry.workspace}（→ 容器 /workspace）</span>
             </div>
           )}
@@ -1096,7 +1096,7 @@ function EnvDetailModal(): React.JSX.Element | null {
                 + '（1.9.3 起跨域共用工具如 python3 / nc / socat 不算证据，sg 这类撞名也按判别式探测）。'
                 + '它决定能力清单段怎么写、研究域基线取哪个——与下面的「配方绑定」是两回事。'
                 + (entry.capabilityDerivedAt ? `；本次探测于 ${entry.capabilityDerivedAt}` : '')
-                + '。重推：侧栏该环境的「⟳ 重推能力集合」。'
+                + '。重新检测：在正门该环境的「⋯」菜单中选「重新检测能力」。'
               }
             >
               <span className="wiz-k">能力（推导）</span>
@@ -1235,7 +1235,7 @@ function EnvDownModal(): React.JSX.Element | null {
           <span className="m-title">
             {plan.title} <b className="m-env-name">{target.label}</b>
           </span>
-          <span className="m-sub">environment/down · {target.kind}</span>
+          <span className="m-sub">{target.kind} · 需确认</span>
           <button className="m-close" onClick={closeModal}>✕</button>
         </div>
         <div className="m-body">
@@ -1279,16 +1279,16 @@ function EnvProvisionModal(): React.JSX.Element | null {
       <div className="modal">
         <div className="m-head">
           <span className="m-title">
-            补齐环境 <b className="m-env-name">{target.label}</b>
+            安装缺失工具 <b className="m-env-name">{target.label}</b>
           </span>
-          <span className="m-sub">environment/setup · 重放配方安装脚本</span>
+          <span className="m-sub">重新运行配方安装脚本</span>
           <button className="m-close" onClick={closeModal}>✕</button>
         </div>
         <div className="m-body">
           <div>
-            将在该环境内执行绑定配方的安装脚本（VM→setup.sh / 容器配方→provision.sh），
-            装齐缺失工具；已安装的工具会跳过（幂等）。脚本含 sudo 段时需要该环境用户免密 sudo。
-            完成后自动重推能力集合。
+            将在该环境内重新执行绑定配方的安装脚本，装齐缺失工具；已安装的工具会跳过。
+            脚本包含 sudo 操作时，需要该环境用户具备免密 sudo 权限。
+            完成后会自动重新检测能力。
           </div>
           <div className="m-note">
             当前缺失（{target.missing.length}）：{target.missing.join('、')}
@@ -1307,7 +1307,7 @@ function EnvProvisionModal(): React.JSX.Element | null {
                 }
               }}
             >
-              {busy ? '补齐中（可能要几分钟）…' : '开始补齐'}
+              {busy ? '正在安装（可能需要几分钟）…' : '开始安装'}
             </button>
           </div>
         </div>
@@ -1335,7 +1335,7 @@ function EnvRebuildModal(): React.JSX.Element | null {
           <span className="m-title">
             重新构建 <b className="m-env-name">{target.label}</b>
           </span>
-          <span className="m-sub">environment/rebuild · {target.recipe}</span>
+          <span className="m-sub">按配方重新构建 · {target.recipe}</span>
           <button className="m-close" onClick={closeModal}>✕</button>
         </div>
         <div className="m-body">
@@ -1380,7 +1380,7 @@ function EnvResetModal(): React.JSX.Element | null {
           <span className="m-title">
             重置容器 <b className="m-env-name">{target.label}</b>
           </span>
-          <span className="m-sub">environment/reset · {target.id}</span>
+          <span className="m-sub">重置容器 · {target.id}</span>
           <button className="m-close" onClick={closeModal}>✕</button>
         </div>
         <div className="m-body">

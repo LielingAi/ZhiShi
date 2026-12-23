@@ -45,7 +45,7 @@ export function ResearchExtraTools({ onLogged }: { onLogged: () => void }): Reac
     const c = getGuiClient();
     if (!c) return;
     if (!ws.trim()) {
-      showToast('先填 workspacePath');
+      showToast('请先填写工作区路径');
       return;
     }
     setDistillBusy(true);
@@ -130,7 +130,7 @@ export function ResearchExtraTools({ onLogged }: { onLogged: () => void }): Reac
           </div>
         )}
         <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
-          <input className="f-input" style={{ flex: 1, minWidth: 160 }} placeholder="workspacePath（蒸馏归属）" value={ws} onChange={(e) => setWs(e.target.value)} />
+          <input className="f-input" style={{ flex: 1, minWidth: 160 }} placeholder="工作区路径（蒸馏归属）" value={ws} onChange={(e) => setWs(e.target.value)} />
           <select className="f-input" style={{ width: 110 }} value={arc} onChange={(e) => setArc(e.target.value as 'all' | 'cognitive' | 'research')}>
             <option value="all">all</option>
             <option value="cognitive">cognitive</option>
@@ -142,7 +142,7 @@ export function ResearchExtraTools({ onLogged }: { onLogged: () => void }): Reac
         </div>
         <div className="set-row" style={{ marginTop: 6 }}>
           <div>
-            <div className="sr-label">域包自检（domain/check）</div>
+            <div className="sr-label">域包自检</div>
             <div className="sr-desc">校验域清单、引用与配方工具漂移</div>
           </div>
           <div className="sr-control">

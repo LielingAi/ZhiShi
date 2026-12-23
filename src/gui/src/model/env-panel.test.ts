@@ -24,8 +24,8 @@ describe('latestRunOf / doingTextOf', () => {
   });
 
   it('文案：运行中带任务名；已完成带 ✓；无记录空串', () => {
-    expect(doingTextOf(RUNS[0])).toBe('auto loop「usrsctp 审计」· 运行中');
-    expect(doingTextOf({ status: 'completed' })).toBe('auto loop · ✓ 已完成');
+    expect(doingTextOf(RUNS[0])).toBe('自动循环「usrsctp 审计」· 运行中');
+    expect(doingTextOf({ status: 'completed' })).toBe('自动循环 · ✓ 已完成');
     expect(doingTextOf(null)).toBe('');
   });
 });

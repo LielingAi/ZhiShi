@@ -152,7 +152,7 @@ export function capabilityTooltip(cap: NonNullable<SidebarEnvItem['capability']>
   // 待装工具既不在场也不算缺失（pending 不计入 missing），在场数要再减去待装数
   const present = cap.toolsTotal - (cap.toolsMissing?.length ?? 0) - (cap.toolsPending?.length ?? 0);
   const missing = cap.toolsMissing?.length
-    ? `\n声明了但环境里没有（${cap.toolsMissing.length}）：${cap.toolsMissing.join('、')}——可用「⋯ → 补齐环境」安装`
+    ? `\n声明了但环境里没有（${cap.toolsMissing.length}）：${cap.toolsMissing.join('、')}——可用「⋯ → 安装缺失工具」安装`
     : '';
   const pending = cap.toolsPending?.length
     ? `\n待装（${cap.toolsPending.length}）：${cap.toolsPending.join('、')}——首跑自动安装中，稍候或手动刷新`

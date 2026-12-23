@@ -7,7 +7,7 @@
   </picture>
 </p>
 
-**v2.4.2 · 安全研究领域的 agent harness：多环境协同、原生语义查询、环境融合、研究档案。**
+**v2.4.3 · 安全研究领域的 agent harness：多环境协同、原生语义查询、环境融合、研究档案。**
 
 [![Version](https://img.shields.io/github/v/tag/LielingAi/ZhiShi)](https://github.com/LielingAi/ZhiShi/tags)
 [![License](https://img.shields.io/badge/License-AGPL_3.0-blue.svg)](LICENSE)
@@ -431,9 +431,9 @@ flowchart LR
 
 | 项 | 状态 |
 |---|---|
-| 单元测试（2.4.2） | TypeScript **305 文件 / 3588 通过 / 6 跳过**（含 `gui-dom` 组件测试与多窗口 line-scope 用例）；Go TUI `go test ./...` 5 包全绿；`tsc --noEmit` / `eslint --max-warnings=0` / depcruise 架构边界；Rust `cargo clippy --lib -- -D warnings` + `cargo test --lib` 143 passed |
-| 桌面 GUI（2.4.2） | `npm run build:gui` Vite 构建通过；Headless Chrome/CDP 自动化（`npm run test:gui-e2e`）：正门渲染、环境切换、图片附件、权限切换、多标签新建、任务创建/治理、Agent/系统/研究/专家/治理页签；Tauri debug 窗口与 attach 终端 E2E 通过 |
-| 安装包 / 全流程（2.4.2） | `npm run test:installer`（便携 ZIP/NSIS 静默安装卸载 + bundled node/server/CLI/pty-runtime）；TUI `--probe` / `--probe-overlays` / `--probe-m2b` + `line/reconcile` |
+| 单元测试（2.4.3） | TypeScript **305 文件 / 3588 通过 / 6 跳过**（含 `gui-dom` 组件测试与多窗口 line-scope 用例）；Go TUI `go test ./...` 5 包全绿；`tsc --noEmit` / `eslint --max-warnings=0` / depcruise 架构边界；Rust `cargo clippy --lib -- -D warnings` + `cargo test --lib` 143 passed |
+| 桌面 GUI（2.4.3） | `npm run build:gui` Vite 构建通过；Research Console 视觉令牌/深浅主题/单色 SVG 图标/文案收口（Headless Edge 截图复核正门、会话、设置页）；Headless Chrome/CDP 自动化（`npm run test:gui-e2e`）：正门渲染、环境切换、图片附件、权限切换、多标签新建、任务创建/治理、Agent/系统/研究/专家/治理页签；Tauri debug 窗口与 attach 终端 E2E 通过 |
+| 安装包 / 全流程（2.4.3） | `npm run test:installer`（便携 ZIP/NSIS 静默安装卸载 + bundled node/server/CLI/pty-runtime）；TUI `--probe` / `--probe-overlays` / `--probe-m2b` + `line/reconcile` |
 | 活体回归 | `npm run smoke` 一键（真端点 + 真 VM，m1-m4 全链路）；产物级 smoke（打包产物跑关键路径） |
 | 活体 dogfood | ret2win 全程打通；三域实战验证（whitebox 埋雷审计全中 / pentest 全链拿 flag / ai-security 注入探针全拒）；cJSON 四轮 dogfood 实证 |
 | code_query E2E | joern 4.0.656 真链路三问重放全绿（净荷 9.5KB/9.5KB/2.4KB，时延 ~8s）+ 六处版本兼容钉正 |

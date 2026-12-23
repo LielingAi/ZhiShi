@@ -13,6 +13,7 @@ import type React from 'react';
 import { buildBadgeSummary, type ThinkingDetail, type TurnBlock } from '../model/blocks';
 import { parseDecisionBody } from '../model/decision';
 import { useGuiStore } from '../store/useGuiStore';
+import { Icon } from './Icon';
 import { Markdown } from './Markdown';
 import { ToolCard } from './ToolCard';
 
@@ -85,7 +86,7 @@ function DecisionBlock({ turn }: { turn: TurnBlock }): React.JSX.Element {
   return (
     <div className="decision-block">
       <div className="db-head">
-        <span className="db-title">⚖ 人的决定</span>
+        <span className="db-title"><Icon name="scale" /> 人的决定</span>
         <span className="db-choice">{d.choice}</span>
         <button
           className="btn small db-promote"

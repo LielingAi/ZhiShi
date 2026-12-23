@@ -438,7 +438,7 @@ describe('能力徽章（1.3.7 场景 3）', () => {
     expect(capabilityBadgeText(cap)).toBe('能力：binary · 缺1 · 待装1');
     const tip = capabilityTooltip(cap);
     expect(tip).toContain('工具在场 7/9');
-    expect(tip).toContain('声明了但环境里没有（1）：opengrep——可用「⋯ → 补齐环境」安装');
+    expect(tip).toContain('声明了但环境里没有（1）：opengrep——可用「⋯ → 安装缺失工具」安装');
     expect(tip).toContain('待装（1）：joern——首跑自动安装中，稍候或手动刷新');
   });
 

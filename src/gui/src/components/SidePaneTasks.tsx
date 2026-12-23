@@ -87,14 +87,14 @@ export function SidePaneTasks(): React.JSX.Element {
         <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
           <button
             className="ln-icon"
-            title="新建任务（task/create-direct）"
+            title="新建任务"
             onClick={() => setCreateOpen(true)}
           >
             ＋
           </button>
           <button
             className="ln-icon"
-            title="刷新任务与战役清单（task/list + campaign/list）"
+            title="刷新任务与战役列表"
             onClick={() => void refreshTasksTab()}
           >
             ⟳
@@ -118,10 +118,10 @@ export function SidePaneTasks(): React.JSX.Element {
             ) : (
               <>
                 {selected.transcript === null && (
-                  <div className="ov-empty">该行无 transcript（后台进程只有事件快照）</div>
+                  <div className="ov-empty">这条记录没有可回放的内容（后台进程只保留事件快照）</div>
                 )}
                 {selected.transcript && selected.transcript.length === 0 && (
-                  <div className="ov-empty">transcript 为空</div>
+                  <div className="ov-empty">没有可回放的内容</div>
                 )}
                 {selected.transcript?.map((l, i) => <TranscriptLine line={l} i={i} key={i} />)}
               </>
@@ -132,7 +132,7 @@ export function SidePaneTasks(): React.JSX.Element {
         <div className="tp-list sp-tasks-list">
           {rows.length === 0 && (
             <div className="ov-empty">
-              暂无子任务/后台进程——agent 用 env_bg / delegate_task 时出现
+              暂无任务或后台进程——智能体启动子任务或后台命令后会出现在这里
             </div>
           )}
           {rows.map((r) => (
@@ -157,7 +157,7 @@ export function SidePaneTasks(): React.JSX.Element {
               {r.campaignId && campaignActionOf(r.campaignState as CampaignState) === 'resume' && (
                 <button
                   className="btn small"
-                  title="campaign/resume——预算耗尽暂停续命（重置墙钟起算）"
+                  title="继续战役（重新开始计时）"
                   onClick={(e) => {
                     e.stopPropagation();
                     void resumeCampaign(r.campaignId!);
@@ -169,7 +169,7 @@ export function SidePaneTasks(): React.JSX.Element {
               {r.campaignId && campaignActionOf(r.campaignState as CampaignState) === 'stop' && (
                 <button
                   className="btn small danger"
-                  title="campaign/stop——人终止战役（二次确认）"
+                  title="终止战役（需确认）"
                   onClick={(e) => {
                     e.stopPropagation();
                     requestCampaignStop({ id: r.campaignId!, goal: r.name });
@@ -183,7 +183,7 @@ export function SidePaneTasks(): React.JSX.Element {
                   {r.status === 'todo' && (
                     <button
                       className="btn small primary"
-                      title="task/run——派发任务（todo → running）"
+                      title="派发任务"
                       onClick={(e) => { e.stopPropagation(); void taskRunOp(r.serverTaskId!); }}
                     >
                       派发
@@ -192,7 +192,7 @@ export function SidePaneTasks(): React.JSX.Element {
                   {['blocked', 'stopped', 'done', 'archived'].includes(r.status) && (
                     <button
                       className="btn small"
-                      title="task/rerun——重新派发（blocked/stopped/done/archived）"
+                      title="重新派发"
                       onClick={(e) => { e.stopPropagation(); void taskRunOp(r.serverTaskId!, true); }}
                     >
                       重跑
@@ -208,7 +208,7 @@ export function SidePaneTasks(): React.JSX.Element {
                   {!['archived', 'deleted'].includes(r.status) && (
                     <button
                       className="btn small"
-                      title="task/archive——归档任务"
+                      title="归档任务"
                       onClick={(e) => { e.stopPropagation(); void taskArchiveOp(r.serverTaskId!); }}
                     >
                       归档
@@ -231,7 +231,7 @@ export function SidePaneTasks(): React.JSX.Element {
                     ) : (
                       <button
                         className="btn small danger"
-                        title="task/delete——软删除任务"
+                        title="删除任务（可恢复）"
                         onClick={(e) => { e.stopPropagation(); setDeletingKey(r.key); }}
                       >
                         删除
@@ -274,7 +274,7 @@ export function SidePaneTasks(): React.JSX.Element {
                 ) : (
                   <button
                     className="btn small primary"
-                    title="task/accept——verifying → done（记录验收人/备注/产物哈希）"
+                    title="验收通过（记录验收人、备注与产物哈希）"
                     onClick={(e) => {
                       e.stopPropagation();
                       setAcceptingKey(r.key);

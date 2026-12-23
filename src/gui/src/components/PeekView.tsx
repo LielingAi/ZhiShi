@@ -14,6 +14,7 @@ import { useEffect } from 'react';
 import type React from 'react';
 
 import { useGuiStore } from '../store/useGuiStore';
+import { Icon } from './Icon';
 import type { LoopTranscriptLine } from '../client/api';
 
 function PeekLine({ line, i }: { line: LoopTranscriptLine; i: number }): React.JSX.Element {
@@ -57,9 +58,9 @@ export function PeekView(): React.JSX.Element | null {
   return (
     <div className="pk-wrap">
       <div className="pk-banner">
-        <span className="pk-eyebrow">👁 只读查看</span>
+        <span className="pk-eyebrow"><Icon name="eye" /> 只读查看</span>
         <span className="pk-target">
-          {peekView.envKey} · line/{peekView.loopSessionId}
+          {peekView.envKey === 'local' ? '本机' : peekView.envKey} · 线 {peekView.loopSessionId}
         </span>
         <span className="pk-note">原线运行中——这里只看不动；Esc 返回</span>
         <button className="btn small" onClick={exitPeek}>

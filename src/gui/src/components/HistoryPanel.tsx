@@ -14,6 +14,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type React from 'react';
 
 import { getSettingsClient, selectCurrentSession, useGuiStore } from '../store/useGuiStore';
+import { Icon } from './Icon';
 import * as api from '../client/api';
 import type { SessionState, StreamItem } from '../model/blocks';
 import {
@@ -200,13 +201,13 @@ export function HistoryPanel(): React.JSX.Element {
     if (!wireLoopId) {
       setViewer({
         status: 'error',
-        error: '该线没有 loop-session 绑定（旧线 / 从未落盘），无法 wire 回看',
+        error: '这条线没有可回看的会话记录',
       });
       return;
     }
     const c = getSettingsClient();
     if (!c) {
-      setViewer({ status: 'error', error: '未连接 sidecar' });
+        setViewer({ status: 'error', error: '本地服务未连接' });
       return;
     }
     const loopId = wireLoopId; // 闭包内稳定引用（TS 收窄不进闭包）；1.6.7 #2：reset 解绑行回落 archivedLoopSessionId 只读回看
@@ -217,7 +218,7 @@ export function HistoryPanel(): React.JSX.Element {
         const res = await api.fetchSessionWire(c, loopId);
         if (cancelled) return;
         if (!res.success) {
-          setViewer({ status: 'error', error: res.error ?? 'wire transcript 读取失败' });
+          setViewer({ status: 'error', error: res.error ?? '会话记录读取失败' });
           return;
         }
         // 1.4.6 历史研究档案：随 wire 一并加载（独立失败/无实体 → null，不影响回放）。
@@ -398,22 +399,22 @@ export function HistoryPanel(): React.JSX.Element {
                 )}
               </div>
               {(viewer.status === 'loading' || viewer.status === 'idle') && (
-                <StateHint kind="loading" center text="读取 wire transcript…" />
+                <StateHint kind="loading" center text="正在读取会话记录…" />
               )}
               {viewer.status === 'error' && (
-                <StateHint kind="error" center text={viewer.error ?? 'wire transcript 读取失败'} />
+                <StateHint kind="error" center text={viewer.error ?? '会话记录读取失败'} />
               )}
               {viewer.status === 'ok' && viewer.session && (
                 <>
                   {viewer.archive && <ArchiveSection archive={viewer.archive} />}
                   {viewer.truncated && (
                     <div className="hv-truncated">
-                      ⚠ 消息超护栏（共 {viewer.totalMessages ?? '?'} 条），仅回放前 2000 条（时间序保留）
+                      ⚠ 消息较多（共 {viewer.totalMessages ?? '?'} 条），仅显示前 2000 条（按时间顺序）
                     </div>
                   )}
                   <div className="hv-body">
                     {viewer.session.items.length === 0 && (
-                      <StateHint kind="empty" text="该线 wire 为空" />
+                      <StateHint kind="empty" text="这条线还没有可回看的内容" />
                     )}
                     {viewer.session.items.map((item) => (
                       <ViewerItem item={item} key={item.id} />
@@ -456,9 +457,9 @@ function SessionRow(p: SessionRowProps): React.JSX.Element {
     <div
       className={`history-row ${p.selected ? 'sel' : ''}`}
       onClick={p.onSelect}
-      title={`${r.lastMessagePreview ?? ''}${(r.loopSessionId ?? r.archivedLoopSessionId) ? '' : '\n（无 loop 绑定，不可 wire 回看）'}`}
+      title={`${r.lastMessagePreview ?? ''}${(r.loopSessionId ?? r.archivedLoopSessionId) ? '' : '\n（没有可回看的会话记录）'}`}
     >
-      {r.pinned === true && <span className="hr-pin" title="已置顶">📌</span>}
+      {r.pinned === true && <span className="hr-pin" title="已置顶"><Icon name="pin" /></span>}
       <div className="hr-mid">
         {p.renaming ? (
           <input
@@ -480,7 +481,7 @@ function SessionRow(p: SessionRowProps): React.JSX.Element {
           />
         ) : (
           <>
-            <div className="hr-title">{r.title || 'New Chat'}</div>
+            <div className="hr-title">{r.title || '未命名会话'}</div>
             <div className="hr-preview">
               {r.lastMessagePreview ?? '（无预览）'}
             </div>
@@ -491,24 +492,24 @@ function SessionRow(p: SessionRowProps): React.JSX.Element {
         {fmtDate(r.lastActiveAt)} · {r.messageCount}
       </span>
       <span className="hr-actions" onClick={(e) => e.stopPropagation()}>
-        <button className="hr-act" title="重命名（PATCH title）" onClick={p.onStartRename}>✎</button>
+        <button className="hr-act" title="重命名" onClick={p.onStartRename}><Icon name="edit" /></button>
         <button
           className={`hr-act ${r.pinned ? 'on' : ''}`}
-          title={r.pinned ? '取消置顶' : '置顶（PATCH pinned）'}
+          title={r.pinned ? '取消置顶' : '置顶'}
           onClick={p.onTogglePinned}
         >
-          ▲
+          <Icon name="pin" />
         </button>
         <button
           className={`hr-act ${r.archived ? 'on' : ''}`}
-          title={r.archived ? '取消归档' : '归档（PATCH archived，默认藏到已归档组）'}
+          title={r.archived ? '取消归档' : '归档（默认收进已归档组）'}
           onClick={p.onToggleArchived}
         >
-          ⬚
+          <Icon name="archive" />
         </button>
         <button
           className={`hr-act danger ${p.confirming ? 'confirm' : ''}`}
-          title={p.confirming ? '再点一次确认删除（含 transcript，不可恢复）' : '删除线（DELETE，含 transcript）'}
+          title={p.confirming ? '再点一次确认删除（含会话记录，不可恢复）' : '删除线（含会话记录）'}
           onClick={p.onDelete}
         >
           {p.confirming ? '确认?' : '✕'}

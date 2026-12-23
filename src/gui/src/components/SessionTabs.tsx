@@ -1,6 +1,7 @@
 import type React from 'react';
 
 import { useGuiStore } from '../store/useGuiStore';
+import { Icon } from './Icon';
 
 /** 2.4.2 多标签会话条：切换/关闭/新建独立线（/sessions/new → 补 metadata 后 switch）。 */
 export function SessionTabs(): React.JSX.Element | null {
@@ -31,13 +32,13 @@ export function SessionTabs(): React.JSX.Element | null {
             <span className="session-tab-label">{tab.label}</span>
             <button
               className="session-tab-close"
-              title="关闭标签（不删除线数据）"
+              title="关闭标签（保留线数据）"
               onClick={(e) => {
                 e.stopPropagation();
                 closeSessionTab(tab.id);
               }}
             >
-              ✕
+              <Icon name="close" size={11} />
             </button>
           </div>
         );
@@ -47,7 +48,7 @@ export function SessionTabs(): React.JSX.Element | null {
         title="新建独立线标签（/sessions/new）"
         onClick={() => void newSessionTab()}
       >
-        ＋ 新会话
+        <Icon name="plus" /> 新会话
       </button>
     </div>
   );

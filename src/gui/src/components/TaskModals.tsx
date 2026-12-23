@@ -37,7 +37,7 @@ export function TaskCreateModal({ onClose }: { onClose: () => void }): React.JSX
       return;
     }
     if (!workspacePath.trim()) {
-      setErr('workspacePath 必填');
+      setErr('工作区路径必填');
       return;
     }
     if (executionMode === 'recurring' && intervalMinutes.trim() && !Number.isFinite(Number(intervalMinutes))) {
@@ -70,7 +70,7 @@ export function TaskCreateModal({ onClose }: { onClose: () => void }): React.JSX
       <div className="modal" style={{ width: 'min(720px, 94vw)' }} onClick={(e) => e.stopPropagation()}>
         <div className="m-head">
           <span className="m-title">新建任务</span>
-          <span className="m-sub">task/create-direct · task/create-from-alignment</span>
+          <span className="m-sub">填写任务信息</span>
           <button className="m-close" onClick={onClose}>✕</button>
         </div>
         <div className="m-body" style={{ maxHeight: '72vh', overflowY: 'auto' }}>
@@ -80,11 +80,11 @@ export function TaskCreateModal({ onClose }: { onClose: () => void }): React.JSX
           <input className="f-input" value={description} onChange={(e) => setDescription(e.target.value)} />
           <div style={{ display: 'flex', gap: 10 }}>
             <div style={{ flex: 1 }}>
-              <div className="f-label">workspacePath *</div>
+              <div className="f-label">工作区路径 *</div>
               <input className="f-input" value={workspacePath} onChange={(e) => setWorkspacePath(e.target.value)} placeholder="工作区绝对路径" />
             </div>
             <div style={{ flex: 1 }}>
-              <div className="f-label">workspaceId（可选）</div>
+              <div className="f-label">工作区 ID（可选）</div>
               <input className="f-input" value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)} />
             </div>
           </div>
@@ -92,17 +92,17 @@ export function TaskCreateModal({ onClose }: { onClose: () => void }): React.JSX
           <textarea className="f-input" rows={5} value={taskMd} onChange={(e) => setTaskMd(e.target.value)} placeholder="任务目标、约束与验收标准…" />
           <div style={{ display: 'flex', gap: 10 }}>
             <div style={{ flex: 1 }}>
-              <div className="f-label">executionMode</div>
+              <div className="f-label">执行模式</div>
               <select className="f-input" value={executionMode} onChange={(e) => setExecutionMode(e.target.value as (typeof EXEC_MODES)[number])}>
                 {EXEC_MODES.map((m) => <option value={m} key={m}>{m}</option>)}
               </select>
             </div>
             <div style={{ flex: 1 }}>
-              <div className="f-label">intervalMinutes（recurring）</div>
+              <div className="f-label">间隔分钟（周期任务）</div>
               <input className="f-input" value={intervalMinutes} onChange={(e) => setIntervalMinutes(e.target.value)} placeholder="如 60" />
             </div>
             <div style={{ flex: 1 }}>
-              <div className="f-label">cronExpression（可选）</div>
+              <div className="f-label">Cron 表达式（可选）</div>
               <input className="f-input" value={cronExpression} onChange={(e) => setCronExpression(e.target.value)} placeholder="0 9 * * *" />
             </div>
           </div>
@@ -183,7 +183,7 @@ export function TaskDocsModal({ taskId, onClose }: { taskId: string; onClose: ()
       <div className="modal" style={{ width: 'min(760px, 95vw)' }} onClick={(e) => e.stopPropagation()}>
         <div className="m-head">
           <span className="m-title">任务治理 · <b className="m-env-name">{taskId}</b></span>
-          <span className="m-sub">task/read-doc · write-doc · update · update-status · append-session</span>
+          <span className="m-sub">任务文档、状态与属性</span>
           <button className="m-close" onClick={onClose}>✕</button>
         </div>
         <div className="m-body" style={{ maxHeight: '74vh', overflowY: 'auto' }}>
@@ -223,7 +223,7 @@ export function TaskDocsModal({ taskId, onClose }: { taskId: string; onClose: ()
             <div className="m-note">{doc}.md 由执行/对齐流程写入，只读展示。</div>
           )}
 
-          <div className="sg-title" style={{ marginTop: 14 }}>状态流转（task/update-status）</div>
+          <div className="sg-title" style={{ marginTop: 14 }}>状态流转</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <select className="f-input" style={{ width: 130 }} value={status} onChange={(e) => setStatus(e.target.value as (typeof STATUSES)[number])}>
               {STATUSES.map((s) => <option value={s} key={s}>{s}</option>)}
@@ -240,7 +240,7 @@ export function TaskDocsModal({ taskId, onClose }: { taskId: string; onClose: ()
             </button>
           </div>
 
-          <div className="sg-title" style={{ marginTop: 14 }}>任务属性（task/update）</div>
+          <div className="sg-title" style={{ marginTop: 14 }}>任务属性</div>
           <div style={{ display: 'flex', gap: 8 }}>
             <div style={{ flex: 1 }}>
               <div className="f-label">名称</div>
@@ -255,11 +255,11 @@ export function TaskDocsModal({ taskId, onClose }: { taskId: string; onClose: ()
           <input className="f-input" value={description} onChange={(e) => setDescription(e.target.value)} />
           <div style={{ display: 'flex', gap: 8 }}>
             <div style={{ flex: 1 }}>
-              <div className="f-label">workspacePath</div>
+              <div className="f-label">工作区路径</div>
               <input className="f-input" value={workspacePath} onChange={(e) => setWorkspacePath(e.target.value)} />
             </div>
             <div style={{ flex: 1 }}>
-              <div className="f-label">dependsOn（逗号分隔）</div>
+              <div className="f-label">前置任务（逗号分隔）</div>
               <input className="f-input" value={dependsOn} onChange={(e) => setDependsOn(e.target.value)} />
             </div>
           </div>
@@ -280,9 +280,9 @@ export function TaskDocsModal({ taskId, onClose }: { taskId: string; onClose: ()
             </button>
           </div>
 
-          <div className="sg-title" style={{ marginTop: 14 }}>关联线（task/append-session）</div>
+          <div className="sg-title" style={{ marginTop: 14 }}>关联线</div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <input className="f-input" style={{ flex: 1 }} placeholder="loop sessionId" value={sessionId} onChange={(e) => setSessionId(e.target.value)} />
+            <input className="f-input" style={{ flex: 1 }} placeholder="输入会话 ID" value={sessionId} onChange={(e) => setSessionId(e.target.value)} />
             <button
               className="btn small"
               disabled={!sessionId.trim()}
@@ -291,7 +291,7 @@ export function TaskDocsModal({ taskId, onClose }: { taskId: string; onClose: ()
                 setSessionId('');
               }}
             >
-              关联到任务
+              关联会话
             </button>
           </div>
           <div className="m-actions">

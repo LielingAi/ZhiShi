@@ -19,6 +19,7 @@ import { memo } from 'react';
 import type React from 'react';
 
 import { looksLikeMarkdown } from '../model/markdown';
+import { Icon } from './Icon';
 
 function MarkdownInner({ text }: { text: string }): React.JSX.Element {
   if (!looksLikeMarkdown(text)) {
@@ -58,7 +59,7 @@ function MarkdownInner({ text }: { text: string }): React.JSX.Element {
           // 图片不渲染（仪器面板不嵌图）：降级为 accent 链接，可看可点。
           img: ({ src, alt }) => (
             <a className="md-a" href={src} target="_blank" rel="noreferrer">
-              🖼 {alt || src}
+              <Icon name="image" /> {alt || src}
             </a>
           ),
         }}

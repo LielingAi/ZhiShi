@@ -122,7 +122,7 @@ export function CampaignCard({ record }: { record: CampaignRecordLike }): React.
           {action === 'resume' && (
             <button
               className="btn small"
-              title="campaign/resume——预算耗尽暂停续命（重置墙钟起算）"
+              title="继续战役（重新开始计时）"
               onClick={() => void resumeCampaign(record.id)}
             >
               续命
@@ -131,7 +131,7 @@ export function CampaignCard({ record }: { record: CampaignRecordLike }): React.
           {action === 'stop' && (
             <button
               className="btn small danger"
-              title="campaign/stop——人终止战役（二次确认）"
+              title="终止战役（需确认）"
               onClick={() => requestCampaignStop({ id: record.id, goal: record.goal })}
             >
               终止

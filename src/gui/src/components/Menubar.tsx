@@ -18,6 +18,7 @@ import { useEffect, useState } from 'react';
 import type React from 'react';
 
 import { selectCurrentSession, useGuiStore } from '../store/useGuiStore';
+import { Icon } from './Icon';
 import { archiveBadgeCount } from '../model/archive';
 import { formatTokens, isAutoRunActive } from '../model/auto-run';
 import { missionLabel, missionPatchValue, MISSION_OPTIONS } from '../model/mission';
@@ -90,7 +91,7 @@ export function Menubar(): React.JSX.Element {
         <span className="mb-brand" title="zhishi">◣ zhishi</span>
         <span
           className="mb-line"
-          title={`当前线（line/list active 行）${activeLine ? `——${activeLine.envKey}` : ''}`}
+          title={`当前线${activeLine ? ` · 环境 ${activeLine.envKey === 'local' ? '本机' : activeLine.envKey}` : ''}`}
         >
           线 <span className={`ln-dot ${activeLine?.stateDot ?? 'cold'}`} />
           <span className="mb-line-id">{activeLine ? shortLineId(activeLine.id) : '—'}</span>
@@ -99,20 +100,20 @@ export function Menubar(): React.JSX.Element {
         {/* 1.6.11：mission 徽章（无类型不显）+ 形态选择器（连上 sidecar 即可
             设——派任务前先定形态，不再等会话绑定） */}
         {mission?.kind && (
-          <span className="seg mission-badge" title={`任务形态：${missionLabel(mission.kind)}（打法轴，挂会话线）`}>
-            ⛳ {missionLabel(mission.kind)}
+          <span className="seg mission-badge" title={`任务形态：${missionLabel(mission.kind)}（挂在线上的打法设定）`}>
+            <Icon name="flag" /> {missionLabel(mission.kind)}
           </span>
         )}
         <select
           className="btn small mission-select"
-          title="任务形态（打法轴，挂线不挂环境；挖掘=战役形态入口；改动随系统提示注入后续 turn）"
+          title="任务形态（挂在线上的打法设定，会随系统提示影响后续轮次）"
           value={mission?.kind ?? ''}
           disabled={connectionState !== 'live'}
           onChange={(e) => void setMission(missionPatchValue(e.target.value))}
         >
           {MISSION_OPTIONS.map((o) => (
             <option key={o.value} value={o.value}>
-              形态：{o.label}
+              形态：{o.value ? o.label : '未选择'}
             </option>
           ))}
         </select>
@@ -121,47 +122,47 @@ export function Menubar(): React.JSX.Element {
       <div className="mb-actions">
         <button
           className="btn small"
-          title="打开配置（设置主入口：模型 / 工作区配置 / 情报 / 专家 / 治理 / 系统等）"
+          title="打开设置（模型 / 工作区 / 情报 / 专家 / 治理 / 系统 / 外观等）"
           onClick={() => openSettingsTab('model')}
         >
-          ⚙ 配置
+          <Icon name="settings" /> 设置
         </button>
         <button
           className="btn small"
-          title="历史线（清单 / 只读回看 / 载回续跑）"
+          title="历史记录（回看 / 载回继续）"
           onClick={() => void openHistoryPanel()}
         >
-          ▤ 历史
+          <Icon name="history" /> 历史
         </button>
         <button
           className="btn small"
           disabled={autoRunActive || !envKey}
           title={
             autoRunActive
-              ? 'auto loop 运行中——先观察或 Esc 终止'
+              ? '自动循环运行中——先观察，或按 Esc 终止'
               : !envKey
                 ? '先选择环境——一切操作都在环境内'
-                : '启动 auto loop（目标式研究循环：侦察→分析→构造→执行→评估）'
+                : '启动自动循环（auto loop）：侦察 → 分析 → 构造 → 执行 → 评估'
           }
           onClick={openAutoRunStart}
         >
-          ⚡ auto loop
+          <Icon name="bolt" /> 自动循环
         </button>
         {/* 决策②修订：档案唯一落位 SidePane「档案」页签——宽屏窄屏同一入口。 */}
         <button
           className="btn small"
-          title="研究档案（过程记录 + 成果汇总——假设/证据/结论/未决问题，点行纠正）"
+          title="研究档案（假设 / 证据 / 结论 / 未决问题）"
           onClick={() => openSidePane('archive')}
         >
-          ▦ 研究{archiveBadge > 0 ? ` ${archiveBadge}` : ''}
+          <Icon name="archive" /> 档案{archiveBadge > 0 ? ` ${archiveBadge}` : ''}
         </button>
         {pendingDecision && firstDecision && (
           <button
             className="toolbar-decision pending"
-            title={`${decisions.length} 个决策待答——点开重答`}
+            title={`${decisions.length} 个决策等待你的答复——点击作答`}
             onClick={() => openDecision(firstDecision.decisionId)}
           >
-            ⚖ 决策待答 {decisions.length}
+            <Icon name="scale" /> 待决策 {decisions.length}
           </button>
         )}
         {connectionState === 'failed' && (
@@ -169,19 +170,19 @@ export function Menubar(): React.JSX.Element {
             <span className="conn-err" title={connectError ?? ''}>
               {connectError ?? '连接失败'}
             </span>
-            <button className="btn small" onClick={init}>重试</button>
+            <button className="btn small" onClick={init}>重试连接</button>
           </>
         )}
       </div>
       {/* 系统计量（设计稿 §2 menubar 右段） */}
       <div className="mb-meters">
         {session.contextPct !== undefined && (
-          <span className="mb-meter" title="上下文占用（线内 tokens / 模型窗口）">
-            ctx <b>{session.contextPct}%</b>
+          <span className="mb-meter" title="上下文占用（线内 token 数 / 模型窗口）">
+            上下文 <b>{session.contextPct}%</b>
           </span>
         )}
-        <span className="mb-meter" title="本条线已完成 turn 的 token 累计（input + output）">
-          tok <b>{formatTokens(tokensUsed)}</b>
+        <span className="mb-meter" title="本条线已完成轮次的 token 累计（输入 + 输出）">
+          <b>{formatTokens(tokensUsed)}</b> tok
         </span>
         {/* 2.0-M4 去重：env 计量段撤除——切换/可见性归 statusbar 任务栏环境段
             （点当前项=详情、⊕=正门），menubar 不再承载环境入口（三入口混收敛）。 */}

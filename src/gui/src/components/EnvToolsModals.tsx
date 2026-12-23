@@ -62,7 +62,7 @@ export function EnvEditModal({ entry, onClose }: { entry: EnvEntry; onClose: () 
       <div className="modal" style={{ width: 'min(560px, 92vw)' }} onClick={(e) => e.stopPropagation()}>
         <div className="m-head">
           <span className="m-title">编辑环境 · <b className="m-env-name">{entry.id}</b></span>
-          <span className="m-sub">environment/set（留空将清除该字段）</span>
+          <span className="m-sub">留空将清除该字段</span>
           <button className="m-close" onClick={onClose}>✕</button>
         </div>
         <div className="m-body">
@@ -189,7 +189,7 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
       if (!res.success || !res.data?.job) {
         stopPolling();
         setJob(null);
-        showToast('作业状态读取失败（作业可能已随 sidecar 重启丢失）');
+        showToast('作业状态读取失败（本地服务可能已重启）');
         return;
       }
       const next = res.data.job;
@@ -472,7 +472,7 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
         </div>
         <div className="m-body" style={{ maxHeight: '76vh', overflowY: 'auto' }}>
           <div className="sg-title" style={{ marginTop: 0 }}>
-            引擎探测（environment/engines）
+            引擎探测
             <button className="btn small" style={{ marginLeft: 8 }} disabled={engineBusy} onClick={() => void loadEngines(true)}>
               {engineBusy ? '探测中…' : '重新探测'}
             </button>
@@ -537,7 +537,7 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
             </div>
           )}
 
-          <div className="sg-title" style={{ marginTop: 14 }}>构建 VM 模板（environment/build）</div>
+          <div className="sg-title" style={{ marginTop: 14 }}>          构建 VM 模板</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <select className="f-input" style={{ width: 170 }} value={buildRecipe} onChange={(e) => setBuildRecipe(e.target.value)}>
               <option value="">（选择 VM 配方）</option>
@@ -554,7 +554,7 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
             </button>
           </div>
 
-          <div className="sg-title" style={{ marginTop: 14 }}>镜像管理（environment/image-remove）</div>
+          <div className="sg-title" style={{ marginTop: 14 }}>          镜像管理</div>
           {images.length === 0 && <div className="sr-desc">未发现 zhishi-env-* 镜像</div>}
           {images.map((img) => (
             <div className="set-row" key={img.id} style={{ padding: '4px 0' }}>
@@ -577,7 +577,7 @@ export function EnvironmentToolsModal({ onClose }: { onClose: () => void }): Rea
             </div>
           ))}
 
-          <div className="sg-title" style={{ marginTop: 14 }}>环境文件传输（/api/files/upload · environment/extract-file）</div>
+          <div className="sg-title" style={{ marginTop: 14 }}>          环境文件传输</div>
           <div className="m-note">用于团队大脑远程模式：把本机文件上传进环境，或把环境内文件回收到本机。envId 留空需填写。</div>
           <div style={{ display: 'flex', gap: 8 }}>
             <input className="f-input" style={{ width: 150 }} placeholder="envId（如 pwn）" value={envId} onChange={(e) => setEnvId(e.target.value)} />

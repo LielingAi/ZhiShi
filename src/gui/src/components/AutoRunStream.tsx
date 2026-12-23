@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 import type React from 'react';
 
 import { getSettingsClient, useGuiStore } from '../store/useGuiStore';
+import { Icon } from './Icon';
 import * as api from '../client/api';
 import { buildHistorySession } from '../model/history';
 import type { StreamItem } from '../model/blocks';
@@ -92,10 +93,10 @@ export function AutoRunStream(): React.JSX.Element {
       }}
     >
       <div className="ars-banner">
-        ⚡ auto loop 观察模式（只读）· {autoRun?.name ?? ''} · 轨迹按轮次落盘刷新（{POLL_MS / 1000}s 轮询）
+        <Icon name="bolt" /> 自动循环观察模式（只读）· {autoRun?.name ?? ''} · 每 {POLL_MS / 1000} 秒刷新
       </div>
       {items.length === 0 && (
-        <div className="ready-line">run 的轨迹将在首轮结束后出现——实时状态看下方观察卡与右屏研究档案</div>
+        <div className="ready-line">轨迹会在首轮结束后出现——实时状态看下方观察卡与右侧档案</div>
       )}
       {items.map((item) => (
         <ObsItem item={item} key={item.id} />

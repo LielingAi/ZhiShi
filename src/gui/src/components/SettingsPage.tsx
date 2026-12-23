@@ -105,7 +105,7 @@ function ConnectionTab(): React.JSX.Element {
         <div className="set-row">
           <div>
             <div className="sr-label">本机</div>
-            <div className="sr-desc">默认 · 应用拉起本机 sidecar，一切照旧</div>
+            <div className="sr-desc">默认 · 由本机启动本地服务</div>
           </div>
           <div className="sr-control">
             <button className={`btn small ${form.mode === 'local' ? 'mode-on' : ''}`} onClick={() => setForm((f) => ({ ...f, mode: 'local' }))}>
@@ -116,7 +116,7 @@ function ConnectionTab(): React.JSX.Element {
         <div className="set-row">
           <div>
             <div className="sr-label">团队大脑</div>
-            <div className="sr-desc">连接服务器上的共享 sidecar（本机不再拉起 sidecar）</div>
+            <div className="sr-desc">连接服务器上的共享服务（不再启动本机服务）</div>
           </div>
           <div className="sr-control">
             <button className={`btn small ${form.mode === 'remote' ? 'mode-on' : ''}`} onClick={() => setForm((f) => ({ ...f, mode: 'remote' }))}>
@@ -212,8 +212,8 @@ function ModelTab(): React.JSX.Element {
             <div className="sr-desc">切换在主界面状态栏（点击模型名）</div>
           </div>
           <div className="sr-control">
-            <span className="sr-status ok">
-              {current?.modelId ?? '未设置'}
+            <span className={`sr-status${current ? ' ok' : ''}`}>
+              {current?.modelId ?? '未选择'}
               {current?.providerId ? `（${current.providerId}）` : ''}
             </span>
           </div>
@@ -221,7 +221,7 @@ function ModelTab(): React.JSX.Element {
       </div>
       <div className="set-group">
         <div className="sg-title">供应商</div>
-        {providers.length === 0 && <StateHint kind="empty" text="暂无供应商" hint="未连接 sidecar 或目录为空" />}
+        {providers.length === 0 && <StateHint kind="empty" text="暂无供应商" hint="本地服务未连接，或暂无可用模型" />}
         {providers.map((p) => (
           <div className="set-row" key={p.id}>
             <div>
@@ -234,9 +234,9 @@ function ModelTab(): React.JSX.Element {
             </div>
             <div className="sr-control">
               <span className={`sr-status ${p.hasApiKey ? 'ok' : ''}`}>
-                {p.hasApiKey ? '✓ 已配 key' : '○ 未配'}
+                {p.hasApiKey ? '✓ 已配置' : '未配置'}
               </span>
-              <button className="btn small" onClick={() => setKeyProvider(p.id)}>配置 Key</button>
+              <button className="btn small" onClick={() => setKeyProvider(p.id)}>配置密钥</button>
               <button
                 className="btn small"
                 onClick={async () => {
@@ -251,35 +251,35 @@ function ModelTab(): React.JSX.Element {
               </button>
               <button
                 className="btn small"
-                title="model/refresh——用已保存 key 刷新该供应商模型目录"
+                title="用已保存的密钥刷新该供应商的模型列表"
                 onClick={async () => {
                   const c = getSettingsClient();
                   if (!c) return;
-                  showToast(`⏳ 刷新 ${p.id} 模型目录…`);
+                  showToast(`⏳ 刷新 ${p.id} 模型列表…`);
                   const res = await api.modelRefresh(c, p.id);
                   const r = res.data?.results?.[0];
                   if (!res.success) {
                     showToast(`✗ 刷新失败：${r?.error ?? res.error ?? '未知错误'}`);
                   } else {
                     const detail = r?.error ? r.error : `发现 ${r?.modelsFetched ?? 0} 个模型`;
-                    showToast(`✓ ${p.id} 目录已刷新（${detail}）`);
+                    showToast(`✓ ${p.id} 模型列表已刷新（${detail}）`);
                     void reload();
                   }
                 }}
               >
-                刷新目录
+                刷新模型列表
               </button>
               <button
                 className="btn small"
                 onClick={async () => {
                   const c = getSettingsClient();
                   if (!c) return;
-                  showToast(`⏳ 验证 ${p.id}…`);
+                  showToast(`⏳ 正在测试 ${p.id}…`);
                   const res = await api.modelVerify(c, p.id);
-                  showToast(res.success ? `✓ ${res.hint ?? '验证通过'}` : `✗ ${res.error ?? '验证失败'}`);
+                  showToast(res.success ? `✓ ${res.hint ?? '连接正常'}` : `✗ ${res.error ?? '连接失败'}`);
                 }}
               >
-                验证
+                测试连接
               </button>
               {p.isBuiltin === false && (
                 confirmRemove === p.id ? (
@@ -309,7 +309,7 @@ function ModelTab(): React.JSX.Element {
         <div className="set-row">
           <div>
             <div className="sr-label">自定义供应商</div>
-            <div className="sr-desc">中转站 / 自建网关等 OpenAI/Anthropic 兼容端点（baseUrl + key + 模型 ID）</div>
+            <div className="sr-desc">中转站 / 自建网关等 OpenAI / Anthropic 兼容端点（地址 + 密钥 + 模型 ID）</div>
           </div>
           <div className="sr-control">
             <button className="btn small primary" onClick={() => setAddOpen(true)}>+ 添加</button>
@@ -396,10 +396,10 @@ function CustomProviderModal({
                 checked={serialToolCalls}
                 onChange={(e) => setSerialToolCalls(e.target.checked)}
               />
-              <span>串行工具调用（serialToolCalls）——聚合网关拒并发 tool_call 时勾选</span>
+              <span>串行工具调用——聚合网关不支持并发工具调用时勾选</span>
             </label>
           )}
-          <div className="m-note">保存后在列表行内「配置 Key」；设 key 后可「验证」并在主界面状态栏选模型。</div>
+          <div className="m-note">保存后，在列表行内「配置密钥」并「测试连接」，之后可在主界面状态栏选择模型。</div>
           {err && <div className="m-error">✗ {err}</div>}
           <div className="m-actions">
             <button className="btn" onClick={onClose}>取消</button>
@@ -428,7 +428,7 @@ function CustomProviderModal({
     try {
       const c = getSettingsClient();
       if (!c) {
-        setErr('未连接 sidecar');
+        setErr('本地服务未连接');
         return;
       }
       const res = await api.modelAddProvider(c, built.provider);
@@ -436,7 +436,7 @@ function CustomProviderModal({
         setErr(res.error ?? '保存失败');
         return;
       }
-      showToast(`✓ 自定义供应商 ${id.trim()} 已添加——行内「配置 Key」后可用`);
+      showToast(`✓ 自定义供应商 ${id.trim()} 已添加——行内「配置密钥」后可用`);
       onSaved();
     } finally {
       setBusy(false);
@@ -464,12 +464,12 @@ function KeyConfigModal({
       <div className="modal" style={{ width: 'min(420px, 90vw)' }}>
         <div className="m-head">
           <span className="m-title">
-            配置 Key · <b className="m-env-name">{providerId}</b>
+            配置密钥 · <b className="m-env-name">{providerId}</b>
           </span>
           <button className="m-close" onClick={onClose}>✕</button>
         </div>
         <div className="m-body">
-          <div className="f-label">隐藏输入 · key 只落 ~/.zhishi/config.json（providerApiKeys）</div>
+          <div className="f-label">隐藏输入 · 密钥只保存在 ~/.zhishi/config.json</div>
           <input
             className="f-input"
             type="password"
@@ -498,15 +498,15 @@ function KeyConfigModal({
   );
 
   async function save() {
-    if (!key.trim()) {
-      setErr('key 不能为空');
+      if (!key.trim()) {
+        setErr('密钥不能为空');
       return;
     }
     setBusy(true);
     try {
       const c = getSettingsClient();
       if (!c) {
-        setErr('未连接 sidecar');
+        setErr('本地服务未连接');
         return;
       }
       const res = await api.modelSetKey(c, providerId, key.trim());
@@ -514,7 +514,7 @@ function KeyConfigModal({
         setErr(res.error ?? '保存失败');
         return;
       }
-      showToast(`✓ ${res.hint ?? `key 已保存（${providerId}）`}`);
+        showToast(`✓ ${res.hint ?? `密钥已保存（${providerId}）`}`);
       onSaved();
     } finally {
       setBusy(false);

@@ -67,13 +67,13 @@ function TermPane({ envKey }: { envKey: string | null }): React.JSX.Element {
   useEffect(() => {
     if (!envKey) {
       setStatus('closed');
-      setNotice('attach：宿主（无线）没有环境 shell——先切换到运行中环境再 /attach');
+      setNotice('当前是宿主线，没有环境终端——先切换到运行中的环境再使用 /attach');
       return;
     }
     const client = getSettingsClient();
     if (!client) {
       setStatus('closed');
-      setNotice('未连接 sidecar');
+      setNotice('本地服务未连接');
       return;
     }
     const el = containerRef.current;
@@ -223,12 +223,12 @@ function ExecPane({ envKey }: { envKey: string | null }): React.JSX.Element {
       return;
     }
     if (!envKey) {
-      showToast('attach：宿主（无线）没有环境 shell——先切换到运行中环境');
+      showToast('当前是宿主线，没有环境终端——先切换到运行中的环境');
       return;
     }
     const client = getSettingsClient();
     if (!client) {
-      showToast('未连接 sidecar');
+      showToast('本地服务未连接');
       return;
     }
     setLines((l) => [...l, { kind: 'cmd', text: c }]);
@@ -260,11 +260,11 @@ function ExecPane({ envKey }: { envKey: string | null }): React.JSX.Element {
         {lines.length === 0 && (
           <StateHint
             kind="empty"
-            text={envKey ? `已连接到 ${envKey}` : '宿主（无线）没有环境 shell'}
+            text={envKey ? `已连接到 ${envKey}` : '当前是宿主线，没有环境终端'}
             hint={
               envKey
-                ? '输入命令回车执行（输出与 exit code 落屏）——线视图在后台继续接收'
-                : '回侧栏切换到运行中环境再 /attach'
+                ? '输入命令并回车执行（输出与退出码会显示在这里）——会话仍在后台继续'
+                : '先回到正门选择运行中的环境，再使用 /attach'
             }
           />
         )}
@@ -325,23 +325,23 @@ export function AttachView(): React.JSX.Element {
           <button
             className={`btn small ${mode === 'term' ? 'mode-on' : ''}`}
             onClick={() => setMode('term')}
-            title="交互式 pty 终端（WS /api/admin/environment/term）"
+            title="交互式终端"
           >
             终端
           </button>
           <button
             className={`btn small ${mode === 'exec' ? 'mode-on' : ''}`}
             onClick={() => setMode('exec')}
-            title="一次性命令执行（environment/exec）"
+            title="一次性执行命令"
           >
             一次性执行
           </button>
         </span>
         <span className="ah-hint">
           {mode === 'term'
-            ? '交互 pty · input/resize 透传 · 重复连接旧连接被顶替'
-            : 'environment/exec 一次性执行'}{' '}
-          · <kbd>Esc</kbd> 返回线视图
+            ? '交互终端 · 支持输入与窗口调整 · 重复连接会顶替旧连接'
+            : '一次性执行命令'}{' '}
+          · <kbd>Esc</kbd> 返回
         </span>
         <button className="ah-close" onClick={() => setPage('chat')}>✕</button>
       </div>

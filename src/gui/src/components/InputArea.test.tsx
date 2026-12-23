@@ -26,12 +26,12 @@ afterEach(() => {
 describe('InputArea（2.4.1 图片附件 + 权限模式）', () => {
   it('权限按钮 auto ↔ fullAgency 切换并持久化 localStorage', () => {
     render(<InputArea />);
-    const perm = screen.getByRole('button', { name: /权限：auto/ });
+    const perm = screen.getByRole('button', { name: /权限：逐项审批/ });
     fireEvent.click(perm);
     expect(useGuiStore.getState().permissionMode).toBe('fullAgency');
     expect(localStorage.getItem('zhishi.permissionMode')).toBe('fullAgency');
-    expect(screen.getByRole('button', { name: /权限：fullAgency/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /权限：fullAgency/ }));
+    expect(screen.getByRole('button', { name: /权限：全自主/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /权限：全自主/ }));
     expect(useGuiStore.getState().permissionMode).toBe('auto');
   });
 

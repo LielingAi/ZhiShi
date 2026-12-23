@@ -18,6 +18,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.3] - 2026-12-23
+
+> **桌面 GUI 视觉与文案收口**：Research Console（仪器感 2.0）设计语言落盘 + 主界面/正门/弹窗全量文案去实现术语。纯前端表现层改动，无协议/存储变更。
+
+### Changed
+- **视觉设计收口（Research Console / 仪器感 2.0）**：
+  - 设计令牌单一来源：深色四阶表面 + 浅色主题独立色板（强调色按白底 WCAG AA 重新取值）；统一字号/行高/间距/圆角/阴影/焦点环，补 `color-scheme` 与主题化滚动条，清除遗留 GitHub 硬编码色与未定义 `--accent`。
+  - 组件语言重构：按钮三档（ghost / primary / danger）、chip 与 badge 去常态边框改语义 tint、列表行统一小圆角；会话流去除聊天气泡，用户操作记录（amber 左轨）与助手结论（cyan 左轨）同构；越界确认模态改为唯一红框、决策模态琥珀；移除常驻 pulse 动画（状态点/待决策/流式光标）。
+  - 统一模态壳（`m-head/m-body/m-actions`）与 Overlay/命令中枢/设置/历史/侧栏/正门/环境面板的层级；修复正门底部按钮被 `.envbar` 规则覆盖、合并/清理弹窗套用未定义类导致样式丢失、设置页「未设置」误标绿色、CSS 注释触发构建警告等问题。
+  - 新增单色 SVG 图标集 `Icon.tsx`（14px / 1.75 描边 / currentColor），替换 Menubar、StatusBar、InputArea、EnvSidebar、GatePage、HistoryPanel、PeekView、AutoRun、DecisionModal、TurnView、SessionTabs、Markdown 中的彩色 emoji；预绘制背景与 `--bg` 对齐。
+- **文案收口（去实现术语 + 一概念一词）**：
+  - 顶栏/状态栏/输入区：`配置`→`设置`、`auto loop`→`自动循环`、`研究`→`档案`、`决策待答`→`待决策`；`形态：未选择`、`上下文 X%`、`0 tok`、`模型：未选择`、`线 未开线`、`权限：逐项审批 / 全自主`、`向「本机」提问…`；`sidecar`→`本地服务`、`重试`→`重试连接`、环境显示名替代 `local/宿主` 原始 key。
+  - 正门与环境菜单：`启动环境`、`停止环境…`、`重新检测能力`、`安装缺失工具（缺 N 项）…`、`编辑连接信息…`；合并/清理弹窗改为用户语言（移除 `environment/*` API 名），`僵尸环境/台账/有损/护栏` 等内部词退出主界面；引导/页脚/空态文案重写。
+  - 决策/越界/历史/设置/自动循环/任务/研究/attach/系统面板：移除 `PATCH`、`wire transcript`、`task/*`、`campaign/*`、`line/*`、`environment/*` 等 API 与字段名；`配置 Key`→`配置密钥`、`刷新目录`→`刷新模型列表`、`验证`→`测试连接`、`已配 key`→`已配置`；toast、回执、tooltip 统一为有主语的中文短句。
+
+### Tests
+- GUI：`gui-dom` 组件测试 5 通过（`InputArea` 权限按钮断言同步新文案）；GUI 模型/客户端单测 646 通过；`tsc --noEmit`、ESLint、`build:gui` 通过；Headless Edge 截图复核正门、会话页（深/浅主题）与设置页。
+- 全量 `npm test`（Node 26 本机）：303/305 文件通过、3582/3588 通过、6 跳过；2 个失败文件均为本机环境限制（jsdom `localStorage` 垫片需 `--localstorage-file`、`better-sqlite3` 缺 Node 26 原生绑定），非本版代码回归。
+
 ## [2.4.2] - 2026-12-21
 
 ### Added

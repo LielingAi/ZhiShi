@@ -19,6 +19,7 @@ import { useEffect, useRef, useState } from 'react';
 import type React from 'react';
 
 import { useGuiStore } from '../store/useGuiStore';
+import { Icon } from './Icon';
 import { optionHotkey, optionHotkeyIndex, parseExpertHit } from '../model/decision';
 // 2.0 audit D4：哨兵串统一走 shared（禁字面量硬编码——此前两处）。
 import { NO_BASELINE_MARK } from '../../../shared/decision-marks';
@@ -82,8 +83,8 @@ export function DecisionModal(): React.JSX.Element | null {
     <div className="modal-backdrop decision-backdrop open">
       <div className="modal decision-modal">
         <div className="m-head">
-          <span className="m-title">⚖ 需要你的决定</span>
-          <span className="m-sub">人工决策 · 回注会话流继续 · 每次提请都重新问</span>
+          <span className="m-title"><Icon name="scale" /> 需要你的决定</span>
+          <span className="m-sub">此决定仅对当前会话生效</span>
         </div>
         <div className="m-body">
           <div className="dc-question">{decision.question}</div>
@@ -130,7 +131,7 @@ export function DecisionModal(): React.JSX.Element | null {
           </div>
 
           <button className="btn small dc-custom-toggle" onClick={() => setCustomOpen((v) => !v)}>
-            {customOpen ? '收起自定义应答' : '选项都不对——自定义应答'}
+            {customOpen ? '收起自定义决定' : '自定义决定…'}
           </button>
           {customOpen && (
             <>
@@ -150,16 +151,16 @@ export function DecisionModal(): React.JSX.Element | null {
             </>
           )}
 
-          <div className="f-label">备注（可选 · 留档，可空）</div>
+          <div className="f-label">备注（可选）</div>
           <input
             className="f-input"
-            placeholder="选择理由 / 补充说明"
+            placeholder="选择理由或补充说明"
             value={note}
             onChange={(e) => setNote(e.target.value)}
           />
           <div className="m-actions">
             <button className="btn" onClick={() => dismissDecision(decision.decisionId)}>
-              稍后（收起为待答指示）
+              稍后处理
             </button>
             {customOpen && (
               <button className="btn primary" disabled={!choice.trim()} onClick={submitCustom}>
@@ -168,7 +169,7 @@ export function DecisionModal(): React.JSX.Element | null {
             )}
           </div>
           <div className="m-hint">
-            点卡片即拍板 · a/b/数字键等价 · Esc 收起（不作答）
+            点击选项或按 a / b / 数字键作答 · Esc 收起（不作答）
           </div>
         </div>
       </div>

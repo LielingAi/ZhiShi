@@ -18,6 +18,7 @@ import type React from 'react';
 
 import * as api from '../client/api';
 import { getGuiClient, useGuiStore } from '../store/useGuiStore';
+import { Icon } from './Icon';
 import {
   autoRunTerminalText,
   budgetUsedPct,
@@ -62,7 +63,7 @@ export function AutoRunCard(): React.JSX.Element | null {
   return (
     <div className={`ar-card ${active ? 'active' : 'done'}`}>
       <div className="ar-head">
-        <span className="ar-mark">⚡</span>
+        <Icon name="bolt" className="ar-mark" />
         <span className="ar-name">{entry.name}</span>
         <span className={`ar-status s-${entry.status}`}>{STATUS_TEXT[entry.status]}</span>
         {entry.phase && <span className="ar-phase">阶段 · {entry.phase}</span>}
@@ -91,19 +92,19 @@ export function AutoRunCard(): React.JSX.Element | null {
       <div className="ar-foot">
         {active ? (
           <span className="ar-esc-hint">
-            <kbd>Esc</kbd> 终止 loop（二次确认）· 运行中仅观察——输入/环境切换已锁定
+            <kbd>Esc</kbd> 终止自动循环（二次确认）· 运行中仅观察——输入/环境切换已锁定
           </span>
         ) : (
           <span className="ar-esc-hint">
             {entry.status === 'completed' ? '✓ 完成' : entry.status === 'exited' ? '✗ 已退出' : '⏹ 已停止'}
-            {' · '}{autoRunTerminalText(entry)}——loop 线可在 /tasks 回看
+            {' · '}{autoRunTerminalText(entry)}——可在检查面板「任务」回看
           </span>
         )}
         {!active && (
           <>
             <button
               className="btn small"
-              title="auto-run/show——查看运行记录详情"
+              title="查看运行详情"
               onClick={async () => {
                 const c = getGuiClient();
                 if (!c) return;
@@ -120,7 +121,7 @@ export function AutoRunCard(): React.JSX.Element | null {
             </button>
             <button
               className="btn small danger"
-              title="auto-run/clear——清理本条终态记录（不删线/档案）"
+              title="清理本条记录（不删除线与档案）"
               onClick={async () => {
                 const c = getGuiClient();
                 if (!c) return;
@@ -129,7 +130,7 @@ export function AutoRunCard(): React.JSX.Element | null {
                   showToast(`清理记录失败：${res.error ?? '未知错误'}`);
                   return;
                 }
-                showToast(`✓ 已清理 auto-run 记录 ${entry.id}`);
+                showToast(`✓ 已清理自动循环记录 ${entry.id}`);
                 dismissAutoRunCard();
               }}
             >
@@ -155,7 +156,7 @@ export function AutoRunCard(): React.JSX.Element | null {
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-            <b>auto-run/show · {entry.id}</b>
+            <b>运行详情 · {entry.id}</b>
             <button className="btn small" onClick={() => setDetailOpen(false)}>收起</button>
           </div>
           {JSON.stringify(detail, null, 2)}

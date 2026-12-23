@@ -121,7 +121,7 @@ export function Stream(): React.JSX.Element {
       >
         {items.length === 0 && (
           <div className="ready-line">
-            <span className="ok">◈</span> 等待第一条消息——输入区提问，或从侧栏切换环境
+            <span className="ok">◈</span> 还没有消息——在下方输入提问，或回正门切换环境
           </div>
         )}
         <div

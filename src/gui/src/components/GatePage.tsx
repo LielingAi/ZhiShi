@@ -20,6 +20,7 @@ import type React from 'react';
 import { useGuiStore } from '../store/useGuiStore';
 import { findNameDuplicates, type NameDupGroup } from '../model/envs';
 import { EnvSidebar } from './EnvSidebar';
+import { Icon } from './Icon';
 
 /** 横幅右侧的本地时钟（M-D HH:MM，1s tick——与工作区 menubar 时钟同族）。 */
 function GateClock(): React.JSX.Element {
@@ -66,8 +67,8 @@ function GateDups(): React.JSX.Element | null {
   return (
     <div className="gate-dups">
       <div className="gate-dups-head">
-        台账 · 发现 {dups.length} 组同名环境（历史重复登记）——合并 = 保留一条、
-        摘除另一条的登记并迁移线映射，<b>不删容器/VM 实体</b>
+        发现 {dups.length} 组同名环境（历史重复登记）——合并会保留一条，把另一条关联的线转过来，
+        并移除其登记；<b>不会删除容器 / VM</b>
       </div>
       {dups.map((g) => (
         <div className="gate-dup-group" key={g.name}>
@@ -97,15 +98,21 @@ function GateDups(): React.JSX.Element | null {
       {target && (
         <div className="modal-backdrop open gate-merge-backdrop">
           <div className="modal gate-merge-modal">
-            <div className="modal-title">合并同名环境</div>
-            <div className="f-hint">
-              保留 <code>{target.keepId}</code>，合并 <code>{target.dropId}</code> 的线映射后
-              摘除其登记。容器/VM 实体不动，归保留条目继续使用。
+            <div className="m-head">
+              <span className="m-title">合并同名环境</span>
+              <span className="m-sub">只合并登记，不影响容器 / VM</span>
+              <button className="m-close" onClick={() => { setTarget(null); setTyped(''); }}>✕</button>
             </div>
-            <div className="f-row">
+            <div className="m-body">
+              <div className="m-note" style={{ marginBottom: 10 }}>
+                保留 <code>{target.keepId}</code>；把 <code>{target.dropId}</code> 关联的线转给
+                保留条目，然后移除它的登记。容器 / VM 本体不受影响。
+              </div>
+              <div className="f-label">确认环境名「{target.group.name}」</div>
               <input
                 className="f-input"
-                placeholder={`输入环境名「${target.group.name}」确认`}
+                autoFocus
+                placeholder="输入环境名以确认"
                 value={typed}
                 onChange={(e) => setTyped(e.target.value)}
                 onKeyDown={(e) => {
@@ -117,24 +124,24 @@ function GateDups(): React.JSX.Element | null {
                   }
                 }}
               />
-            </div>
-            <div className="f-actions">
-              <button
-                className="btn danger"
-                disabled={typed.trim() !== target.group.name}
-                onClick={() => void confirm()}
-              >
-                合并
-              </button>
-              <button
-                className="btn"
-                onClick={() => {
-                  setTarget(null);
-                  setTyped('');
-                }}
-              >
-                取消
-              </button>
+              <div className="m-actions">
+                <button
+                  className="btn"
+                  onClick={() => {
+                    setTarget(null);
+                    setTyped('');
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  className="btn danger"
+                  disabled={typed.trim() !== target.group.name}
+                  onClick={() => void confirm()}
+                >
+                  合并
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -183,39 +190,45 @@ function GatePrune(): React.JSX.Element {
 
   return (
     <>
-      <button className="btn small" title="僵尸清理：已停止且零使用痕迹的环境" onClick={() => void showModal()}>
-        清理
+      <button className="btn small" title="清理闲置环境（已停止且无使用记录）" onClick={() => void showModal()}>
+        <Icon name="trash" /> 清理
       </button>
       {open && (
         <div className="modal-backdrop open gate-merge-backdrop">
           <div className="modal gate-merge-modal">
-            <div className="modal-title">清理台账 · 僵尸环境</div>
-            <div className="f-hint">
-              候选 = <b>已停止 + 零使用痕迹（无分线映射/无活跃任务）+ 非占用</b>；
-              探活失败一律不进候选。删除走完整环境删除语义，请勾选后确认。
+            <div className="m-head">
+              <span className="m-title">清理闲置环境</span>
+              <span className="m-sub">仅列出已停止且无使用记录的环境</span>
+              <button className="m-close" onClick={() => setOpen(false)}>✕</button>
             </div>
-            {candidates === null && <div className="f-hint">拉取候选…</div>}
-            {candidates !== null && candidates.length === 0 && (
-              <div className="f-hint">没有僵尸环境——台账干净。</div>
-            )}
-            {candidates !== null && candidates.length > 0 && (
-              <div className="gate-prune-list">
-                {candidates.map((c) => (
-                  <label className="gate-prune-row" key={c.id}>
-                    <input type="checkbox" checked={checked.has(c.id)} onChange={() => toggle(c.id)} />
-                    <code>{c.id}</code>
-                    <span className="gate-prune-meta">
-                      {c.kind}
-                      {c.detail ? ` · ${c.detail}` : ''} · {c.reason}
-                    </span>
-                  </label>
-                ))}
+            <div className="m-body">
+              <div className="m-note" style={{ marginBottom: 10 }}>
+                只会列出<b>已停止、无活跃任务且未被任何线使用</b>的环境；无法探活的环境不会列出。
+                删除后不可恢复，请勾选并输入 prune 确认。
               </div>
-            )}
-            <div className="f-row">
+              {candidates === null && <div className="m-note">正在查找可清理的环境…</div>}
+              {candidates !== null && candidates.length === 0 && (
+                <div className="m-note">没有可清理的闲置环境。</div>
+              )}
+              {candidates !== null && candidates.length > 0 && (
+                <div className="gate-prune-list">
+                  {candidates.map((c) => (
+                    <label className="gate-prune-row" key={c.id}>
+                      <input type="checkbox" checked={checked.has(c.id)} onChange={() => toggle(c.id)} />
+                      <code>{c.id}</code>
+                      <span className="gate-prune-meta">
+                        {c.kind}
+                        {c.detail ? ` · ${c.detail}` : ''} · {c.reason}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+              <div className="f-label" style={{ marginTop: 10 }}>输入 prune 确认删除已选环境</div>
               <input
                 className="f-input"
-                placeholder="输入 prune 确认删除勾选项"
+                autoFocus
+                placeholder="输入 prune 确认删除已选环境"
                 value={typed}
                 onChange={(e) => setTyped(e.target.value)}
                 onKeyDown={(e) => {
@@ -226,18 +239,18 @@ function GatePrune(): React.JSX.Element {
                   }
                 }}
               />
-            </div>
-            <div className="f-actions">
-              <button
-                className="btn danger"
-                disabled={typed.trim() !== 'prune' || checked.size === 0 || busy}
-                onClick={() => void confirm()}
-              >
-                删除勾选（{checked.size}）
-              </button>
-              <button className="btn" onClick={() => setOpen(false)}>
-                取消
-              </button>
+              <div className="m-actions">
+                <button className="btn" onClick={() => setOpen(false)}>
+                  取消
+                </button>
+                <button
+                  className="btn danger"
+                  disabled={typed.trim() !== 'prune' || checked.size === 0 || busy}
+                  onClick={() => void confirm()}
+                >
+                  删除已选（{checked.size}）
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -248,7 +261,13 @@ function GatePrune(): React.JSX.Element {
 
 export function GatePage(): React.JSX.Element {
   const currentEnvKey = useGuiStore((s) => s.currentEnvKey);
-  const envCount = useGuiStore((s) => s.envs.length);
+  const envs = useGuiStore((s) => s.envs);
+  const envCount = envs.length;
+  const currentEnvLabel = currentEnvKey
+    ? currentEnvKey === 'local'
+      ? '本机'
+      : envs.find((e) => e.id === currentEnvKey)?.name?.trim() || currentEnvKey
+    : '';
   const setPage = useGuiStore((s) => s.setPage);
   const openNewEnv = useGuiStore((s) => s.openNewEnv);
 
@@ -259,7 +278,7 @@ export function GatePage(): React.JSX.Element {
           <span className="gate-logo">◣ zhishi</span>
           <span className="gate-heading">选择工作环境</span>
           <span className="gate-sub">
-            研究只发生在环境内——选中即进工作区；中途换环境走 Ctrl+K → use
+            研究只发生在环境内。选一个环境进入工作区；中途切换按 Ctrl+K。
           </span>
         </div>
         <div className="gate-banner-right">
@@ -268,16 +287,16 @@ export function GatePage(): React.JSX.Element {
           {currentEnvKey && (
             <button
               className="btn small gate-enter"
-              title="回当前环境的工作区（Esc 同语义）"
+              title="返回当前环境的工作区（Esc 也可以返回）"
               onClick={() => setPage('chat')}
             >
-              → 进入工作区（{currentEnvKey}）
+              → 进入工作区（{currentEnvLabel}）
             </button>
           )}
           {/* 正门第一动作：新建环境——主按钮放在横幅带右侧（底栏的同名
               入口组件自带，两处不算重复：底栏是列表收尾，横幅是着陆第一动作）。 */}
           <button className="btn primary" onClick={() => openNewEnv()}>
-            ＋ 新建环境
+            <Icon name="plus" /> 新建环境
           </button>
           <GatePrune />
         </div>
@@ -287,8 +306,8 @@ export function GatePage(): React.JSX.Element {
         <EnvSidebar />
       </div>
       <footer className="gate-foot">
-        <span>点行即进工作区 · 行尾 ⋯ 菜单 = 启停 / 重建 / 重置 / 补齐 / 详情 / 删除</span>
-        <span>Ctrl+K → use 切环境 · /gate 唤正门 · Esc 返回</span>
+        <span>点击环境进入工作区；行尾 ⋯ 可启动、停止、重建、重置、补齐、查看详情或删除</span>
+        <span>Ctrl+K 输入 use 切换环境 · /gate 打开正门 · Esc 返回</span>
       </footer>
     </div>
   );

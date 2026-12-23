@@ -7,6 +7,7 @@
 import type React from 'react';
 
 import { selectCurrentSession, useGuiStore } from '../store/useGuiStore';
+import { Icon } from './Icon';
 import { bgStatusSegments } from '../model/tasks';
 import { shortLineId } from '../model/lines';
 import { hasLiveActivity } from '../model/side-pane';
@@ -41,6 +42,15 @@ export function StatusBar(): React.JSX.Element {
   const runningCount = running.length;
   // 当前环境状态点（audit C 清理：不再为取一个点跑 6 段排序装配）。
   const currentEntry = envs.find((e) => e.id === envKey);
+  const envDisplay = envKey
+    ? currentEntry
+      ? currentEntry.kind === 'local'
+        ? '本机'
+        : currentEntry.name?.trim() || currentEntry.id
+      : envKey === 'local'
+        ? '本机'
+        : envKey
+    : '未选环境';
   const currentState = envKey
     ? currentEntry?.kind === 'local'
       ? 'local'
@@ -81,7 +91,7 @@ export function StatusBar(): React.JSX.Element {
     ? {
         text: '本机',
         cls: 'local',
-        title: '当前：单机模式（本机 sidecar）——点击改连接',
+        title: '当前：单机模式（本机服务）——点击修改连接',
       }
     : connectionState === 'live'
       ? {
@@ -108,27 +118,27 @@ export function StatusBar(): React.JSX.Element {
           运行中计数 ▾），点开环境面板看每个环境在干什么/最近完成。 */}
       <span
         className="seg clickable env-chip"
-        title="环境面板——每个环境的运行状态/在干什么/最近完成；点击切换"
+        title="环境面板——查看各环境状态并切换环境"
         onClick={() => toggleEnvPanel()}
       >
         <span className={`es-dot ${currentState}`} />
-        {envKey ?? '宿主'}
+        {envDisplay}
         {runningCount > 0 && <span className="chip-n">·{runningCount}</span>} ▾
       </span>
       <span
         className="es-item manage"
-        title="环境管理（正门）"
+        title="打开正门（环境管理）"
         onClick={() => setPage('gate')}
       >
-        ⊕
+        <Icon name="plus" />
       </span>
       <span
         className="seg clickable ln-anchor"
-        title="研究线——点击打开 SidePane「线」页签（line/list）"
+        title="当前线——点击查看线列表"
         onClick={() => openSidePane('lines')}
       >
         · 线 <span className={`ln-dot ${activeLine?.stateDot ?? 'cold'}`} />
-        <span className="ln-anchor-id">{activeLine ? shortLineId(activeLine.id) : '—'}</span>
+        <span className="ln-anchor-id">{activeLine ? shortLineId(activeLine.id) : '未开线'}</span>
       </span>
       <span
         className={`mode-badge ${modeBadge.cls}`}
@@ -140,18 +150,20 @@ export function StatusBar(): React.JSX.Element {
       <span className="seg">
         <b>{phaseText}</b>
       </span>
-      <span className="seg">· 队列 {session.queue.length}</span>
+      <span className="seg" title="排队中的消息">
+        · 队列 {session.queue.length}
+      </span>
       {session.contextPct !== undefined && (
-        <span className="seg">
+        <span className="seg" title="当前线上上下文占用">
           · 上下文 <b>{session.contextPct}%</b>
         </span>
       )}
       <span
         className="seg clickable"
-        title="点击切换模型"
+        title="点击选择模型"
         onClick={() => openOverlay('model', '')}
       >
-        · <span className="model-label">{session.model ?? '未设置'}</span>{' '}
+        · <span className="model-label">{session.model ?? '模型：未选择'}</span>{' '}
         <span className="caret">▾</span>
       </span>
       <div className="right">
@@ -164,7 +176,7 @@ export function StatusBar(): React.JSX.Element {
           // V4-S2 入口层：⛁ 段可点 → SidePane「任务」页签；活性时 .live 转 accent 色。
           <span
             className={`bg-seg${live ? ' live' : ''}`}
-            title="任务与后台进程——打开 SidePane「任务」页签"
+            title="后台任务——打开检查面板「任务」"
             onClick={() => openSidePane('tasks')}
           >
             ⛁ {segments.map((g) => `${g.name}×${g.count}`).join(' · ')}
@@ -175,17 +187,17 @@ export function StatusBar(): React.JSX.Element {
           title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
           onClick={toggleTheme}
         >
-          {theme === 'dark' ? '☾ 深色' : '☀ 浅色'}
+          <Icon name={theme === 'dark' ? 'moon' : 'sun'} /> {theme === 'dark' ? '深色' : '浅色'}
         </span>
         {connectionState !== 'live' && (
-          <span className="conn-state">
+          <span className="conn-state" title={connectError ?? undefined}>
             {connectionState === 'reconnecting'
-              ? '⏳ 重连中'
+              ? '重连中…'
               : connectionState === 'failed'
                 ? '✗ 连接失败'
                 : connectionState === 'connecting'
-                  ? '⏳ 连接中'
-                  : '⏳ 发现端口'}
+                  ? '连接中…'
+                  : '正在查找本地服务…'}
           </span>
         )}
       </div>

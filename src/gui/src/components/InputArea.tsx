@@ -16,6 +16,7 @@ import { useEffect, useRef, useState } from 'react';
 import type React from 'react';
 
 import { selectCurrentSession, useGuiStore } from '../store/useGuiStore';
+import { Icon } from './Icon';
 import { isAutoRunActive } from '../model/auto-run';
 import { isKnownCommand, parseSlashInput } from '../model/slash-input';
 
@@ -47,7 +48,12 @@ export function InputArea(): React.JSX.Element {
   const execSlashCommand = useGuiStore((s) => s.execSlashCommand);
   const inputFill = useGuiStore((s) => s.inputFill);
   const mentionApply = useGuiStore((s) => s.mentionApply);
-  const envLabel = useGuiStore((s) => (s.currentEnvKey ?? '宿主'));
+  const envLabel = useGuiStore((s) => {
+    if (!s.currentEnvKey) return '未选环境';
+    if (s.currentEnvKey === 'local') return '本机';
+    const e = s.envs.find((x) => x.id === s.currentEnvKey);
+    return e?.name?.trim() || s.currentEnvKey;
+  });
   // 1.4.0 补充修复：未锚定环境（host）时禁发——一切操作都在环境内。
   const hostMode = useGuiStore((s) => s.currentEnvKey === null);
   // 1.4.1：auto loop 运行期锁定——输入区禁用（steering 关闭，仅观察）。
@@ -172,19 +178,19 @@ export function InputArea(): React.JSX.Element {
           title="添加图片附件（png/jpg/gif/webp，单张 ≤8MB）"
           onClick={() => fileRef.current?.click()}
         >
-          🖼 图片
+          <Icon name="image" /> 图片
         </button>
         <button
-          className={`btn small${permissionMode === 'fullAgency' ? ' danger' : ''}`}
+          className={`btn small${permissionMode === 'fullAgency' ? ' perm-on' : ''}`}
           disabled={locked}
           title={
             permissionMode === 'fullAgency'
-              ? 'fullAgency：后台全自主（高危）——越界工具不再弹审批。点击切回 auto'
-              : 'auto：越界操作需要人工审批。点击切换 fullAgency（高危）'
+              ? '权限：全自主（fullAgency，高危）——越界操作不再确认。点击切回逐项审批'
+              : '权限：逐项审批（auto）——越界操作需要你确认。点击切换全自主（高危）'
           }
           onClick={() => setPermissionMode(permissionMode === 'fullAgency' ? 'auto' : 'fullAgency')}
         >
-          权限：{permissionMode === 'fullAgency' ? 'fullAgency' : 'auto'}
+          <Icon name="shield" /> 权限：{permissionMode === 'fullAgency' ? '全自主' : '逐项审批'}
         </button>
       </div>
       <div className={`input-box${hostMode ? ' host' : ''}${autoRunActive && !hostMode ? ' lock' : ''}`} onClick={() => { if (!locked) taRef.current?.focus(); }}>
@@ -193,12 +199,12 @@ export function InputArea(): React.JSX.Element {
           rows={1}
           disabled={locked}
           placeholder={autoRunActive
-            ? 'auto loop 运行中，仅观察'
+            ? '自动循环运行中，仅观察'
             : hostMode
-              ? '先选择环境——研究只发生在环境内（左侧环境侧栏选择或新建）'
+              ? '先选择环境——研究只发生在环境内（正门选择或新建）'
               : pendingImages.length > 0 && !value
                 ? `已附 ${pendingImages.length} 张图片——可补充说明或直接${busy ? '纠偏' : '发送'}`
-                : `向 ${envLabel} 提问…（/ 命令 · @ 引用 · ${busy ? 'Enter 纠偏' : 'Enter 发送'}）`}
+                : `向「${envLabel}」提问…（/ 命令 · @ 引用 · ${busy ? 'Enter 纠偏' : 'Enter 发送'}）`}
           value={value}
           onChange={(e) => onInput(e.target.value)}
           onKeyDown={onKeyDown}
@@ -217,15 +223,15 @@ export function InputArea(): React.JSX.Element {
           className="send-btn"
           disabled={locked || (pendingImages.length === 0 && !value.trim())}
           title={autoRunActive
-            ? 'auto loop 运行中，仅观察'
+            ? '自动循环运行中，仅观察'
             : hostMode
               ? '先选择环境'
               : busy
-                ? '发送纠偏（turn 运行中，进 steering 队列）'
+                ? '发送纠偏（当前轮次运行中，将插入下一轮）'
                 : '发送'}
           onClick={doSend}
         >
-          {busy ? '↳' : '↑'}
+          <Icon name={busy ? 'steer' : 'arrow-up'} size={15} />
         </button>
       </div>
     </div>

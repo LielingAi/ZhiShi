@@ -89,7 +89,7 @@ export function doingTextOf(run: EnvRunLike | null): string {
   if (!run) return '';
   const label = RUN_STATUS_LABEL[run.status ?? ''] ?? run.status ?? '';
   const name = (run.name ?? '').trim();
-  return name ? `auto loop「${name}」· ${label}` : `auto loop · ${label}`;
+  return name ? `自动循环「${name}」· ${label}` : `自动循环 · ${label}`;
 }
 
 /**

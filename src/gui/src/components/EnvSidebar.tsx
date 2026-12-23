@@ -31,6 +31,7 @@ import { accessGate, gateToast } from '../model/access-gate';
 import { canStopEnv } from '../model/env-down';
 import { canRebuildEnv, canResetEnv } from '../model/env-rebuild';
 import { EnvEditModal, EnvironmentToolsModal } from './EnvToolsModals';
+import { Icon } from './Icon';
 import type { EnvEntry } from '../client/api';
 
 export function EnvSidebar(): React.JSX.Element {
@@ -56,6 +57,7 @@ export function EnvSidebar(): React.JSX.Element {
   const requestEnvRename = useGuiStore((s) => s.requestEnvRename);
   const openEnvDetail = useGuiStore((s) => s.openEnvDetail);
   const openNewEnv = useGuiStore((s) => s.openNewEnv);
+  const connectionState = useGuiStore((s) => s.connectionState);
   const setPage = useGuiStore((s) => s.setPage);
   const showToast = useGuiStore((s) => s.showToast);
   // 1.5.9：boot 收起后的重入口。
@@ -154,7 +156,7 @@ export function EnvSidebar(): React.JSX.Element {
           aria-label="环境工具链"
           onClick={() => setToolsOpen(true)}
         >
-          🛠
+          <Icon name="wrench" />
         </button>
         <button
           className="btn small eb-refresh"
@@ -288,7 +290,7 @@ export function EnvSidebar(): React.JSX.Element {
                           void startEnv(it.key);
                         }}
                       >
-                        ▶ 启动（environment/up）
+                        <Icon name="play" /> 启动环境
                       </button>
                     )}
                     {it.group === 'run' && canStopEnv(it.kind) && (
@@ -299,7 +301,7 @@ export function EnvSidebar(): React.JSX.Element {
                           requestEnvDown({ id: it.key, label: it.label, kind: it.kind });
                         }}
                       >
-                        ⏹ 停止（有损，需确认）
+                        <Icon name="stop" /> 停止环境…
                       </button>
                     )}
                     {/* 1.5.10：显式重建（recipeId 非空才显示）——镜像重建 +
@@ -312,7 +314,7 @@ export function EnvSidebar(): React.JSX.Element {
                           requestEnvRebuild({ recipe: it.recipeId!, label: it.label });
                         }}
                       >
-                        ♻ 重新构建…
+                        <Icon name="rotate" /> 重新构建…
                       </button>
                     )}
                     {/* 1.5.10：显式重置（docker 条目）——镜像不动、换干净容器，
@@ -325,7 +327,7 @@ export function EnvSidebar(): React.JSX.Element {
                           requestEnvReset({ id: it.key, label: it.label });
                         }}
                       >
-                        ⟲ 重置容器…
+                        <Icon name="rotate" /> 重置容器…
                       </button>
                     )}
                     <button
@@ -335,7 +337,7 @@ export function EnvSidebar(): React.JSX.Element {
                         void refreshEnvCapability(it.key);
                       }}
                     >
-                      ⟳ 重推能力集合
+                      <Icon name="refresh" /> 重新检测能力
                     </button>
                     {(it.capability?.toolsMissing?.length ?? 0) > 0 && (
                       <button
@@ -349,7 +351,7 @@ export function EnvSidebar(): React.JSX.Element {
                           });
                         }}
                       >
-                        🧩 补齐环境（缺 {it.capability!.toolsMissing!.length} 项）
+                        <Icon name="package" /> 安装缺失工具（缺 {it.capability!.toolsMissing!.length} 项）…
                       </button>
                     )}
                     {(it.kind === 'ssh' || it.kind === 'vm') && (
@@ -362,7 +364,7 @@ export function EnvSidebar(): React.JSX.Element {
                           else showToast('未找到环境条目');
                         }}
                       >
-                        🛠 编辑字段…（host/address/user/keyPath/passwordRef/osFamily/port）
+                        <Icon name="wrench" /> 编辑连接信息…
                       </button>
                     )}
                     {/* 1.6.6：环境别名改名（只动 name，id 身份不变；预填当前别名）。 */}
@@ -371,20 +373,20 @@ export function EnvSidebar(): React.JSX.Element {
                       onClick={() => {
                         setMenuFor(null);
                         const entry = envs.find((e) => e.id === it.key);
-                        requestEnvRename({ id: it.key, label: it.label, name: entry?.name });
-                      }}
-                    >
-                      ✏ 重命名…
-                    </button>
+                          requestEnvRename({ id: it.key, label: it.label, name: entry?.name });
+                        }}
+                      >
+                        <Icon name="edit" /> 重命名…
+                      </button>
                     <button
                       className="eb-menu-item"
                       onClick={() => {
                         setMenuFor(null);
-                        openEnvDetail(it.key);
-                      }}
-                    >
-                      ℹ 环境详情
-                    </button>
+                          openEnvDetail(it.key);
+                        }}
+                      >
+                        <Icon name="info" /> 环境详情
+                      </button>
                     <button
                       className="eb-menu-item danger"
                       onClick={() => {
@@ -398,7 +400,7 @@ export function EnvSidebar(): React.JSX.Element {
                         });
                       }}
                     >
-                      🗑 删除环境…
+                      <Icon name="trash" /> 删除环境…
                     </button>
                   </div>
                 )}
@@ -410,7 +412,7 @@ export function EnvSidebar(): React.JSX.Element {
                       //（直登拿不到 address，探测/exec 通道需要它）。
                       discoveredVm.some((v) => v.id === it.key)
                         ? `登记 ${it.label}（打开新建环境向导收 address/凭据/配方）`
-                        : `登记 ${it.label}（environment/add，运行中则切入）`
+                        : `登记 ${it.label}（运行中则直接进入）`
                     }
                     onClick={(e) => {
                       e.stopPropagation();
@@ -431,12 +433,14 @@ export function EnvSidebar(): React.JSX.Element {
         </div>
       ))}
       {groups.length === 0 && (
-        <div className="eb-empty">连接 sidecar 后加载环境列表…</div>
+        <div className="eb-empty">
+          {connectionState === 'live' ? '暂无环境——点击下方「新建环境」开始' : '正在连接本地服务…'}
+        </div>
       )}
       </div>
       <div className="eb-foot">
-        <button className="btn" onClick={() => openNewEnv()}>＋ 新建环境</button>
-        <button className="btn" onClick={() => setPage('settings')}>⚙ 设置</button>
+        <button className="btn" onClick={() => openNewEnv()}><Icon name="plus" /> 新建环境</button>
+        <button className="btn" onClick={() => setPage('settings')}><Icon name="settings" /> 设置</button>
       </div>
       {toolsOpen && <EnvironmentToolsModal onClose={() => setToolsOpen(false)} />}
       {editEntry && <EnvEditModal entry={editEntry} onClose={() => setEditEntry(null)} />}

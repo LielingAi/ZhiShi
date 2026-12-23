@@ -1039,7 +1039,7 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
         connecting = false;
         set({
           connectionState: 'failed',
-          connectError: '未发现 sidecar 端口（自动重试中…）',
+          connectError: '本地服务未启动，正在重试…',
         });
         scheduleConnectRetry(get);
         return;
@@ -1137,10 +1137,10 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
               if (res.autoRun.kind === 'completed' && next) {
                 patch.toast =
                   res.autoRun.outcome === 'passed'
-                    ? '✓ auto loop 达成'
+                    ? '✓ 自动循环达成'
                     : res.autoRun.outcome === 'exited'
-                      ? '✗ auto loop 已退出（provider 故障）'
-                      : '⏹ auto loop 已停止（预算耗尽或 Esc）';
+                      ? '✗ 自动循环已退出（模型服务故障）'
+                      : '⏹ 自动循环已停止（预算耗尽或 Esc）';
                 patch.toastNonce = s.toastNonce + 1;
               }
             }
@@ -1212,7 +1212,7 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
             const p = input.payload as Partial<SseEventPayloadMap['auto-run:completed']> | null;
             const outcome = p && typeof p.outcome === 'string' ? p.outcome : '';
             const label = outcome === 'passed' ? '已通过' : outcome === 'stopped' ? '已终止' : '已退出';
-            get().showReceipt(`auto loop 结束：${label}`);
+            get().showReceipt(`自动循环结束：${label}`);
             if (get().envPanelOpen) void get().loadEnvRuns();
           }
           // 1.4.7 SSE 漏面收口：chat:session-title-changed——auto-titler/人改
@@ -1341,7 +1341,7 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
     }
     // 1.4.1：auto loop 运行期环境锁定（启动即锁定，运行中不可换）。
     if (isAutoRunActive(state.autoRun)) {
-      state.showToast('auto loop 运行中——环境已锁定（Esc 终止 loop 后再切换）');
+      state.showToast('自动循环运行中——环境已锁定（按 Esc 终止后再切换）');
       return;
     }
     if (!state.workspace) {
@@ -1367,7 +1367,7 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
     get().reconnect();
     void get().refreshSidebar();
     // S5 双轨：动作成功 → 状态行回执（toast 轨道留给错误/需留意）。
-    get().showReceipt(`已切环境 ${key}`);
+        get().showReceipt(`已切换到${key === 'local' ? '「本机」' : `「${key}」`}`);
   },
 
   /** 2.0-M2 注视语义：只读查看任意环境的线——peek 查线 + 拉 wire transcript，
@@ -1499,7 +1499,7 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
       const domains = res.data?.capabilityDomains ?? [];
       // S5 双发：回执给确认感（短），toast 给详情（能力域清单）——信息量大
       // 的动作是双轨的正确用法，不是冗余。
-      state.showReceipt(`能力已重推 ${envId}`);
+      state.showReceipt(`已重新检测 ${envId} 的能力`);
       state.showToast(`✓ ${envId} 能力：${domains.join(' · ') || '（无）'}`);
     } catch (err) {
       state.showToast(`能力重推失败：${err instanceof Error ? err.message : String(err)}`);
@@ -1534,9 +1534,9 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
       void state.refreshSidebar();
       const missing = res.data?.capabilityMissing;
       // S5 双发：回执短句确认；「仍缺 N 项」是后续要留意的信息，走 toast。
-      state.showReceipt(`${target.label} 补齐完成`);
+      state.showReceipt(`${target.label} 缺失工具安装完成`);
       state.showToast(
-        `✓ ${target.label} 补齐完成${missing?.length ? `——探测面仍缺 ${missing.length} 项` : '，探测面全在场'}`,
+        `✓ ${target.label} 缺失工具已安装${missing?.length ? `（仍有 ${missing.length} 项不可用）` : '，全部可用'}`,
       );
     } catch (err) {
       state.showToast(`补齐失败：${err instanceof Error ? err.message : String(err)}`);
@@ -1897,7 +1897,7 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
     }
     // 1.4.1：auto loop 运行期仅观察——输入区已禁用，这里是兜底闸。
     if (isAutoRunActive(get().autoRun)) {
-      get().showToast('auto loop 运行中，仅观察');
+      get().showToast('自动循环运行中，仅观察');
       return;
     }
     // 1.4.0 补充修复：一切操作都在环境内——未锚定环境（host）不发任何消息。
@@ -1919,7 +1919,7 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
       // S5：发送被接受（纠偏/FIFO）= 动作成功的回执——原文案回显消息文本，
       // 消息本身在流里可见，回执不必复述（≤16 字）。
       if (outcome === 'steering') get().showReceipt('已插入纠偏');
-      else if (outcome === 'fifo-queued') get().showReceipt('已排队（FIFO）');
+      else if (outcome === 'fifo-queued') get().showReceipt('已加入排队');
     } catch (err) {
       get().showToast(`发送失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -1964,7 +1964,7 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
       }
       const key = get().currentEnvKey ?? 'host';
       set((s) => ({ sessions: { ...s.sessions, [key]: { ...currentSession(s), model } } }));
-      get().showReceipt(`已切模型 ${model}`);
+      get().showReceipt(`已切换到模型 ${model}`);
     } catch (err) {
       get().showToast(`切换模型失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -2190,7 +2190,7 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
 
   openAutoRunStart() {
     if (isAutoRunActive(get().autoRun)) {
-      get().showToast('已有 auto loop 运行中——先观察或 Esc 终止');
+      get().showToast('已有自动循环运行中——先观察，或按 Esc 终止');
       return;
     }
     set({ modal: { kind: 'auto-run-start' } });
@@ -2227,8 +2227,8 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
         autoRun: optimisticAutoRunEntry(res.id, payload, undefined, res.loopSessionId),
       });
       // S5 双发：回执给确认感；loop 名是用户起的 goal，走 toast 留名。
-      state.showReceipt('auto loop 已启动');
-      state.showToast(`✓ auto loop 已启动：${payload.name}`);
+      state.showReceipt('自动循环已启动');
+      state.showToast(`✓ 自动循环已启动：${payload.name}`);
     } catch (err) {
       state.showToast(`启动失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -2263,7 +2263,7 @@ export const useGuiStore = create<GuiState>()((set, get) => ({
             ? { ...s.autoRun, status: 'stopped', updatedAt: Date.now() }
             : s.autoRun,
       }));
-      state.showReceipt('auto loop 已终止');
+      state.showReceipt('自动循环已终止');
     } catch (err) {
       state.showToast(`终止失败：${err instanceof Error ? err.message : String(err)}`);
     }

@@ -508,7 +508,7 @@ npm run coverage                  # 覆盖率报告（不设硬阈值，看改�
 
 **本机环境**：默认使用 PATH 中的 `node`/`npm`（Node ≥ 22.5）与 Rust 工具链；如环境缺失可显式指向本地安装目录。
 
-**当前验证基线（2.4.2）**：`npm test` 305 文件 / 3588 通过 / 6 跳过（含 `gui-dom` 组件测试与多窗口 line-scope 用例）；`npm run typecheck` / `eslint --max-warnings=0` / `lint:deps`（697 modules）干净；`npm run build:gui` / `build:server` / `build:cli` 通过；Go TUI `go build/vet/test -count=1 ./...` 全绿；Rust `cargo clippy --lib -- -D warnings` + `cargo test --lib` 143 passed；TUI 探针、Headless Chrome GUI E2E（`npm run test:gui-e2e`）与安装包 E2E（`npm run test:installer`）通过。Cargo.toml / Cargo.lock / tauri.conf / constants / README 版本由 `npm version` 同步。
+**当前验证基线（2.4.3）**：`npm test` 305 文件 / 3588 通过 / 6 跳过（含 `gui-dom` 组件测试与多窗口 line-scope 用例）；`npm run typecheck` / `eslint --max-warnings=0` / `lint:deps`（697 modules）干净；`npm run build:gui` / `build:server` / `build:cli` 通过；Go TUI `go build/vet/test -count=1 ./...` 全绿；Rust `cargo clippy --lib -- -D warnings` + `cargo test --lib` 143 passed；TUI 探针、Headless Chrome GUI E2E（`npm run test:gui-e2e`）与安装包 E2E（`npm run test:installer`）通过。Cargo.toml / Cargo.lock / tauri.conf / constants / README 版本由 `npm version` 同步。
 
 
 
